@@ -70,6 +70,13 @@ export class CorridorReceiver {
 
   constructor(private vehicleId: string, private allowedTracks: readonly string[]) {}
 
+  clear(): void {
+    for (const state of this.tracks.values()) {
+      state.assembly = undefined
+      state.corridor = undefined
+    }
+  }
+
   accept(payload: Uint8Array, sender: string, topic: string | undefined, nowMs: number): boolean {
     if (sender !== `vehicle-${this.vehicleId}` || topic !== CORRIDOR_TOPIC ||
         !Number.isFinite(nowMs) || payload.byteLength > 1200) return false
