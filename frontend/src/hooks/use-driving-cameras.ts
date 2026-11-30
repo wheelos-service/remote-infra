@@ -4,21 +4,36 @@ import { ViewingLifecycle } from '../lib/viewing-lifecycle'
 import { newViewingId, isVehicleVideoSender } from '../lib/viewing-api'
 import { teleopConfig } from '../lib/teleop-config'
 import { trackCameraName } from '../lib/camera-view'
+import { CorridorReceiver, type ReceivedCorridor } from '../lib/vehicle-corridor'
 import type { FrontCamera } from '../pages/ThreeCameraView'
 
 export function useDrivingCameras(vehicleId: string, bearer: string) {
   const [tracks, setTracks] = useState<Partial<Record<FrontCamera, RemoteVideoTrack>>>({})
   const [connected, setConnected] = useState(false)
+  const [corridors, setCorridors] = useState<Partial<Record<FrontCamera, ReceivedCorridor>>>({})
   const [error, setError] = useState('')
   useEffect(() => {
     let disposed = false
     let room: Room | undefined
+    const receiver = new CorridorReceiver(vehicleId, ['camera0', 'camera', 'camera-left', 'camera-center', 'camera-right'])
+    const refreshCorridors = () => {
+      const next: Partial<Record<FrontCamera, ReceivedCorridor>> = {}
+      for (const [track, corridor] of Object.entries(lifecycle.active ? receiver.snapshot(performance.now()) : {})) {
+        const name = trackCameraName(track)
+        if (name === 'front' || name === 'left' || name === 'center' || name === 'right') next[name] = corridor
+      }
+      if (!disposed) setCorridors(previous =>
+        Object.keys(previous).length === Object.keys(next).length &&
+        Object.entries(next).every(([name, corridor]) => previous[name as FrontCamera] === corridor) ? previous : next)
+    }
     setTracks({})
+    setCorridors({})
     setConnected(false)
     setError('')
     const failure = (cause: unknown) => {
       if (disposed) return
       setTracks({})
+      setCorridors({})
       setConnected(false)
       setError(cause instanceof Error ? cause.message : '视频连接失败')
     }
@@ -30,15 +45,19 @@ export function useDrivingCameras(vehicleId: string, bearer: string) {
         const subscribe = (publication: RemoteTrackPublication, participant: RemoteParticipant) => {
           const camera = trackCameraName(publication.trackName)
           if (isVehicleVideoSender(participant.identity, vehicleId) &&
-              (camera === 'left' || camera === 'center' || camera === 'right')) {
+              (camera === 'front' || camera === 'left' || camera === 'center' || camera === 'right')) {
             publication.setSubscribed(true)
           }
         }
         observer.on(RoomEvent.TrackPublished, subscribe)
+        observer.on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+          if (!disposed && lifecycle.active &&
+              receiver.accept(payload, participant?.identity ?? '', topic, performance.now())) refreshCorridors()
+        })
         observer.on(RoomEvent.TrackSubscribed, (track, publication, participant) => {
           if (disposed || !lifecycle.active || !isVehicleVideoSender(participant.identity, vehicleId) || track.kind !== Track.Kind.Video) return
           const name = trackCameraName(publication.trackName)
-          if (name === 'left' || name === 'center' || name === 'right') {
+          if (name === 'front' || name === 'left' || name === 'center' || name === 'right') {
             setTracks(previous => ({ ...previous, [name]: track as RemoteVideoTrack }))
           }
         })
@@ -53,7 +72,7 @@ export function useDrivingCameras(vehicleId: string, bearer: string) {
         observer.on(RoomEvent.TrackUnmuted, (publication, participant) => {
           if (disposed || !lifecycle.active || !isVehicleVideoSender(participant.identity, vehicleId)) return
           const name = trackCameraName(publication.trackName)
-          if ((name === 'left' || name === 'center' || name === 'right') && publication.track?.kind === Track.Kind.Video) {
+          if ((name === 'front' || name === 'left' || name === 'center' || name === 'right') && publication.track?.kind === Track.Kind.Video) {
             setTracks(previous => ({ ...previous, [name]: publication.track as RemoteVideoTrack }))
           }
         })
@@ -84,14 +103,16 @@ export function useDrivingCameras(vehicleId: string, bearer: string) {
     const leave = () => { void lifecycle.stop() }
     document.addEventListener('visibilitychange', hidden)
     window.addEventListener('pagehide', leave)
+    const corridorTimer = setInterval(refreshCorridors, 50)
     void lifecycle.start()
     return () => {
       disposed = true
+      clearInterval(corridorTimer)
       document.removeEventListener('visibilitychange', hidden)
       window.removeEventListener('pagehide', leave)
       void lifecycle.stop()
       room?.removeAllListeners()
     }
   }, [vehicleId, bearer])
-  return { tracks, connected, error }
+  return { tracks, corridors, connected, error }
 }

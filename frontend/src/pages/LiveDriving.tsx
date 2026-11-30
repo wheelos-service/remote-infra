@@ -48,7 +48,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
       networkQuality={null} speedKph={row.speed ?? undefined} batteryPercent={row.battery ?? undefined}
       runModeLabel={row.modeLabel} locationLabel={row.locationReason} authenticated busy={busy} observeOnly={observeOnly}
       onBack={onClose} onMonitor={onMonitor} videoStatus={`${cameras.connected ? '已连接' : '未连接 / 正在连接'} · 三路：${videoReady ? '正在出帧' : '未就绪'}`}
-      cameraView={<ThreeCameraView vehicleId={vehicleId} tracks={cameras.tracks} onFrame={onFrame} />}
+      cameraView={<ThreeCameraView vehicleId={vehicleId} tracks={cameras.tracks} corridors={cameras.corridors} onFrame={onFrame} />}
       controlPanel={!observeOnly
       ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={videoReady} onBusyChange={onBusy} onIntent={onIntent} />
       : <div className="space-y-2 text-xs text-amber-200">
@@ -69,7 +69,7 @@ function MonitorCameraFeed({ vehicleId, bearer, onStop }: { vehicleId: string; b
       <button type="button" onClick={onStop} className="text-sky-200">停止监看</button>
     </div>
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}
-    <ThreeCameraView vehicleId={vehicleId} tracks={cameras.tracks} />
+    <ThreeCameraView vehicleId={vehicleId} tracks={cameras.tracks} corridors={cameras.corridors} />
   </div>
 }
 
