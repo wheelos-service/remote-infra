@@ -44,9 +44,13 @@ export function useDrivingCameras(
   useEffect(() => {
     let disposed = false
     const receiver = new CorridorReceiver(vehicleId, ['camera0', 'camera', 'camera-left', 'camera-center', 'camera-right'])
+    const clearCorridors = () => {
+      receiver.clear()
+      setCorridors({})
+    }
     const refreshCorridors = () => {
       const next: Partial<Record<FrontCamera, ReceivedCorridor>> = {}
-      for (const [track, corridor] of Object.entries(lifecycle.active ? receiver.snapshot(performance.now()) : {})) {
+      for (const [track, corridor] of Object.entries(lifecycle.active && transportConnected ? receiver.snapshot(performance.now()) : {})) {
         const name = trackCameraName(track)
         if (name === 'front' || name === 'left' || name === 'center' || name === 'right') next[name] = corridor
       }
@@ -115,7 +119,7 @@ export function useDrivingCameras(
     const failure = (cause: unknown) => {
       if (disposed) return
       transportConnected = false
-      setCorridors({})
+      clearCorridors()
       updateTracks({})
       updateFailures({})
       updateFrames({})
@@ -129,6 +133,7 @@ export function useDrivingCameras(
       vehicleId, bearer, clientInstanceId: newViewingId(),
       createObserver: (token, events) => {
         if (++observerEpoch > 1 && !disposed) {
+          clearCorridors()
           updateTracks({})
           updateFailures({})
           updateFrames({})
@@ -175,7 +180,7 @@ export function useDrivingCameras(
         }
         observer.on(RoomEvent.TrackPublished, subscribe)
         observer.on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
-          if (current() &&
+          if (current() && transportConnected &&
               receiver.accept(payload, participant?.identity ?? '', topic, performance.now())) refreshCorridors()
         })
         observer.on(RoomEvent.TrackSubscribed, addTrack)
@@ -273,7 +278,8 @@ export function useDrivingCameras(
         if (disposed) return
         ++frameEpoch
         transportConnected = false
-          updateFrames({})
+        clearCorridors()
+        updateFrames({})
         setConnected(false)
         setRecovering(true)
         setSignalRecovering(false)

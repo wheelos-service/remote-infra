@@ -1338,7 +1338,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
             export const useState = value => {
               const h = globalThis.__videoHookHarness, i = h.states.length
               h.states.push(value)
-              return [value, next => { h.states[i] = next }]
+              return [value, next => { h.states[i] = typeof next === 'function' ? next(h.states[i]) : next }]
             }
             export const useEffect = fn => { globalThis.__videoHookHarness.effects.push(fn) }
           `, loader: 'js' }
@@ -1347,7 +1347,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
             export const DisconnectReason = { CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2,
               PARTICIPANT_REMOVED: 4, ROOM_DELETED: 5, ROOM_CLOSED: 10 }
             export const RoomEvent = Object.fromEntries(
-              ['TrackPublished','TrackSubscribed','TrackUnsubscribed','TrackMuted','TrackUnmuted',
+              ['DataReceived','TrackPublished','TrackSubscribed','TrackUnsubscribed','TrackMuted','TrackUnmuted',
                'TrackSubscriptionFailed','Reconnecting','SignalReconnecting','Reconnected','Disconnected'].map(v => [v, v]))
             export class Room {
               constructor() {
@@ -1365,6 +1365,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
           return { contents: `
             export class ViewingLifecycle {
               constructor(options) { this.options = options; globalThis.__videoHookHarness.lifecycle = this }
+              get active() { return globalThis.__videoHookHarness.current }
               async start() {
                 const h = globalThis.__videoHookHarness
                 this.observer = this.options.createObserver('token', {
@@ -1393,6 +1394,10 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     await new Promise(resolve => setImmediate(resolve))
     const room = harness.rooms[0]
     assert.equal(harness.states[3], true)
+    const packets = corridorFragments(corridorBody({ vehicle_id: 'car-test' }))
+    const send = fragment => room.emit('DataReceived', corridorBytes(fragment), participant, undefined, CORRIDOR_TOPIC)
+    for (const fragment of packets) send(fragment)
+    assert.equal(harness.states[8].center.body.sequence, 1)
     cameras.reportProgress('left', tracks.left)
     assert.equal(harness.states[2].left, tracks.left)
     room.emit('SignalReconnecting')
@@ -1401,10 +1406,17 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     room.emit('Reconnecting')
     assert.equal(harness.states[3], false)
     assert.deepEqual(harness.states[2], {})
+    assert.deepEqual(harness.states[8], {}, 'reconnecting clears corridor overlays')
+    for (const fragment of packets) send(fragment)
+    assert.deepEqual(harness.states[8], {}, 'corridors are ignored while reconnecting')
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     room.emit('Reconnected')
     assert.equal(harness.states[3], true, 'transport can recover before camera frames')
     assert.deepEqual(harness.states[2], {}, 'in-reconnect frames do not count')
+    for (const fragment of packets) send(fragment)
+    assert.deepEqual(harness.states[8], {}, 'previous sequence cannot reappear after reconnect')
+    for (const fragment of corridorFragments(corridorBody({ vehicle_id: 'car-test', sequence: 2 }))) send(fragment)
+    assert.equal(harness.states[8].center.body.sequence, 2, 'new corridor resumes after reconnect')
     cameras.reportProgress('left', tracks.left)
     assert.deepEqual(harness.states[2], { left: tracks.left })
     cameras.reportProgress('center', {})
@@ -1414,6 +1426,8 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     room.emit('Reconnecting')
     harness.current = false
     room.emit('Reconnected')
+    for (const fragment of corridorFragments(corridorBody({ vehicle_id: 'car-test', sequence: 3 }))) send(fragment)
+    assert.deepEqual(harness.states[8], {}, 'retired Room cannot restore corridor overlays')
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     assert.deepEqual(harness.states[2], {}, 'stale Room events cannot restore frames')
     cleanup()
