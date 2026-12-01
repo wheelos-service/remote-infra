@@ -1,5 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react'
 import { bindCameraFeed, type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
+import VehicleCorridorOverlay from '../components/VehicleCorridorOverlay'
+import type { ReceivedCorridor } from '../lib/vehicle-corridor'
 import { isSingleFront } from '../lib/camera-view'
 import type { FrontCamera } from '../lib/camera-view'
 
@@ -8,8 +10,9 @@ export const frontCameras: { name: 'left' | 'center' | 'right'; label: string }[
   { name: 'left', label: '前左' }, { name: 'center', label: '前中' }, { name: 'right', label: '前右' },
 ]
 
-function CameraSlot({ name, label, track, live, failure, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented }: {
+function CameraSlot({ name, label, track, corridor, live, failure, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented }: {
   name: FrontCamera; label: string; track?: CameraFeedTrack; live: boolean; failure?: string; requireFrameCallback?: boolean
+  corridor?: ReceivedCorridor
   onFrame?: (name: FrontCamera, live: boolean, track?: CameraFeedTrack) => void
   onProgress?: (name: FrontCamera, track: CameraFeedTrack) => void
   onPresented?: (name: FrontCamera, track: CameraFeedTrack, count?: number) => void
@@ -52,6 +55,7 @@ function CameraSlot({ name, label, track, live, failure, requireFrameCallback, o
     </header>
     <div className="relative min-h-0 flex-1">
       <video ref={video} className={`h-full w-full object-contain ${hasRendered ? '' : 'opacity-0'}`} />
+      {live && <VehicleCorridorOverlay corridor={corridor} video={video.current} />}
       {!live && hasRendered && (
         <span className="pointer-events-none absolute right-2 top-2 rounded border border-amber-500/70 bg-amber-950/85 px-2 py-1 text-[11px] text-amber-200">
           {failure ? `相机${failure} · 不可驾驶` : requireFrameCallback ? '画面卡顿 · 暂停发令' : '画面卡顿（监看）'}
@@ -66,8 +70,9 @@ function CameraSlot({ name, label, track, live, failure, requireFrameCallback, o
   </section>
 }
 
-export default function ThreeCameraView({ vehicleId, tracks = {}, frames = {}, failedCameras = {}, requireFrameCallback = false, onFrame, onProgress, onStats, onSample, onPresented }: {
+export default function ThreeCameraView({ vehicleId, tracks = {}, corridors = {}, frames = {}, failedCameras = {}, requireFrameCallback = false, onFrame, onProgress, onStats, onSample, onPresented }: {
   vehicleId: string; tracks?: Partial<Record<FrontCamera, CameraFeedTrack>>
+  corridors?: Partial<Record<FrontCamera, ReceivedCorridor>>
   frames?: Partial<Record<FrontCamera, CameraFeedTrack>>
   failedCameras?: Partial<Record<FrontCamera, string>>
   requireFrameCallback?: boolean
@@ -85,7 +90,7 @@ export default function ThreeCameraView({ vehicleId, tracks = {}, frames = {}, f
     : frontCameras
   return <section className={fullscreen ? 'fixed inset-0 z-50 flex flex-col bg-slate-950 p-4 pb-24 text-slate-100' : 'flex min-h-[300px] flex-col text-slate-100'}>
     <header className="mb-2 flex flex-wrap items-center justify-between gap-2 text-xs">
-      <span>{vehicleId} · {singleFront ? '单路前视画面' : '三路前视画面'}</span>
+      <span>{vehicleId} · {singleFront ? '单路前视画面' : '三路前视画面'} · 轨迹为转向预测，非规划路径</span>
       <div className="flex gap-2">
         <button type="button" disabled={!tracks.center} onClick={() => setFocused(value => !value)} className="rounded border border-slate-700 px-3 py-2 disabled:opacity-40">{focused ? '恢复三路布局' : '放大中间'}</button>
         <button type="button" onClick={() => setFullscreen(value => !value)} className="rounded border border-slate-700 px-3 py-2">{fullscreen ? '退出全屏' : '全屏查看'}</button>
@@ -96,7 +101,7 @@ export default function ThreeCameraView({ vehicleId, tracks = {}, frames = {}, f
       {displayedCameras.map(camera => <div key={camera.name} className="flex min-h-0 min-w-0 [&>section]:flex-1"
         style={!singleFront && focused ? camera.name === 'center' ? { gridColumn: 1, gridRow: '1 / 3' }
           : { gridColumn: 2, gridRow: camera.name === 'left' ? 1 : 2 } : undefined}>
-        <CameraSlot {...camera} track={tracks[camera.name]} live={Boolean(tracks[camera.name]) && frames[camera.name] === tracks[camera.name]} failure={failedCameras[camera.name]} requireFrameCallback={requireFrameCallback} onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />
+        <CameraSlot {...camera} track={tracks[camera.name]} corridor={corridors[camera.name]} live={Boolean(tracks[camera.name]) && frames[camera.name] === tracks[camera.name]} failure={failedCameras[camera.name]} requireFrameCallback={requireFrameCallback} onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />
       </div>)}
     </div>
   </section>

@@ -4,6 +4,7 @@ import { ViewingLifecycle } from '../lib/viewing-lifecycle'
 import { newViewingId, isVehicleVideoSender } from '../lib/viewing-api'
 import { teleopConfig } from '../lib/teleop-config'
 import { isSingleFront, trackCameraName } from '../lib/camera-view'
+import { CorridorReceiver, type ReceivedCorridor } from '../lib/vehicle-corridor'
 import type { CameraFeedTrack } from '../lib/camera-feed'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import type { FrontCamera } from '../pages/ThreeCameraView'
@@ -29,6 +30,7 @@ export function useDrivingCameras(
   const [signalRecovering, setSignalRecovering] = useState(false)
   const [error, setError] = useState('')
   const [playbackEpoch, setPlaybackEpoch] = useState<number>()
+  const [corridors, setCorridors] = useState<Partial<Record<FrontCamera, ReceivedCorridor>>>({})
   const playbackRef = useRef<{
     onFrame: (camera: FrontCamera, live: boolean, track: CameraFeedTrack) => void
     onProgress: (camera: FrontCamera, track: CameraFeedTrack) => void
@@ -41,6 +43,21 @@ export function useDrivingCameras(
   }, [])
   useEffect(() => {
     let disposed = false
+    const receiver = new CorridorReceiver(vehicleId, ['camera0', 'camera', 'camera-left', 'camera-center', 'camera-right'])
+    const clearCorridors = () => {
+      receiver.clear()
+      setCorridors({})
+    }
+    const refreshCorridors = () => {
+      const next: Partial<Record<FrontCamera, ReceivedCorridor>> = {}
+      for (const [track, corridor] of Object.entries(lifecycle.active && transportConnected ? receiver.snapshot(performance.now()) : {})) {
+        const name = trackCameraName(track)
+        if (name === 'front' || name === 'left' || name === 'center' || name === 'right') next[name] = corridor
+      }
+      if (!disposed) setCorridors(previous =>
+        Object.keys(previous).length === Object.keys(next).length &&
+        Object.entries(next).every(([name, corridor]) => previous[name as FrontCamera] === corridor) ? previous : next)
+    }
     let frameEpoch = 0
     let observerEpoch = 0
     let transportConnected = false
@@ -71,6 +88,7 @@ export function useDrivingCameras(
       updateTracks(Object.fromEntries(Object.entries(activeTracks).filter(([, value]) => value !== track)))
     }
     setTracks({})
+    setCorridors({})
     setFailedCameras({})
     setFrames({})
     playbackRef.current = {
@@ -101,6 +119,7 @@ export function useDrivingCameras(
     const failure = (cause: unknown) => {
       if (disposed) return
       transportConnected = false
+      clearCorridors()
       updateTracks({})
       updateFailures({})
       updateFrames({})
@@ -114,6 +133,7 @@ export function useDrivingCameras(
       vehicleId, bearer, clientInstanceId: newViewingId(),
       createObserver: (token, events) => {
         if (++observerEpoch > 1 && !disposed) {
+          clearCorridors()
           updateTracks({})
           updateFailures({})
           updateFrames({})
@@ -159,6 +179,10 @@ export function useDrivingCameras(
           }
         }
         observer.on(RoomEvent.TrackPublished, subscribe)
+        observer.on(RoomEvent.DataReceived, (payload, participant, _kind, topic) => {
+          if (current() && transportConnected &&
+              receiver.accept(payload, participant?.identity ?? '', topic, performance.now())) refreshCorridors()
+        })
         observer.on(RoomEvent.TrackSubscribed, addTrack)
         observer.on(RoomEvent.TrackUnsubscribed, track => {
           if (!current()) return
@@ -254,6 +278,7 @@ export function useDrivingCameras(
         if (disposed) return
         ++frameEpoch
         transportConnected = false
+        clearCorridors()
         updateFrames({})
         setConnected(false)
         setRecovering(true)
@@ -279,12 +304,14 @@ export function useDrivingCameras(
       else if (!event.persisted) void lifecycle.stop()
     }
     window.addEventListener('pagehide', leave)
+    const corridorTimer = setInterval(refreshCorridors, 50)
     void lifecycle.start()
     return () => {
       disposed = true
+      clearInterval(corridorTimer)
       window.removeEventListener('pagehide', leave)
       void lifecycle.stop()
     }
   }, [vehicleId, bearer, recoverViewing, diagnostics])
-  return { tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, reportFrame, reportProgress }
+  return { tracks, corridors, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, reportFrame, reportProgress }
 }

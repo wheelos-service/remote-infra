@@ -204,4 +204,3 @@ Remaining items before unattended/physical driving rollout:
   deployment enablement/bench sign-off of physical `/control/handover/ack`
   (`ControlService` already reports `StateCache`-verified ACKs for `cyber`
   vehicles when `CONTROL_HANDOVER_ACK_ENABLED=true`).
-
