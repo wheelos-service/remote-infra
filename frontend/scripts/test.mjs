@@ -3524,3 +3524,39 @@ test('trace records callback identity, bounded queue loss and only displayed fra
     assert.deepEqual(batches.at(-2), batches.at(-1))
   } finally { trace.dispose(); globalThis.fetch = originalFetch }
 })
+
+test('a slow stopped-trace transfer is shared, retryable and retained until disposal', async () => {
+  const { DashboardTrace } = await loadBundle('dashboard-trace')
+  const originalFetch = globalThis.fetch
+  const trace = new DashboardTrace('car-test', 'fixture', () => {})
+  trace.status = {trace_id: 'test-id', stop_ms: 2}
+  let requests = 0
+  const payload = '{"version":1,"events":[]}'
+  globalThis.fetch = async (_url, init) => {
+    requests++
+    if (requests === 1) return new Response(null, {status: 503})
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 4200)
+      init.signal.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal.reason) }, {once: true})
+    })
+    return new Response(payload, {headers: {'Content-Type': 'application/json'}})
+  }
+  try {
+    await trace.collect()
+    assert.match(trace.error, /503/)
+    assert.equal(trace.file, undefined)
+    const retry = trace.collect()
+    assert.equal(trace.preparingFile, true)
+    await trace.collect()
+    await retry
+    assert.equal(requests, 2)
+    assert.equal(trace.error, '')
+    assert.equal(trace.file.name, 'teleop-trace-car-test-test-id.json')
+    const url = trace.file.url
+    assert.equal(await (await originalFetch(url)).text(), payload)
+    await trace.collect()
+    assert.equal(requests, 2)
+    trace.dispose()
+    await assert.rejects(originalFetch(url))
+  } finally { globalThis.fetch = originalFetch; trace.dispose() }
+})

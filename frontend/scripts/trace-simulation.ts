@@ -1,5 +1,8 @@
 // Runs only in the disposable loopback RTC fixture.
 import { Room, RoomEvent, DataPacket_Kind } from 'livekit-client'
+import { createElement } from 'react'
+import { createRoot } from 'react-dom/client'
+import TraceDownload from '../src/components/TraceDownload'
 import { DashboardTrace } from '../src/lib/dashboard-trace'
 import { ControlSessionClient } from '../src/lib/control-session-client'
 import { acquireViewing, newViewingId, renewViewing, releaseViewing } from '../src/lib/viewing-api'
@@ -20,8 +23,16 @@ export async function run(sfu: string, cameras: number, mixed = false) {
   const trace = new DashboardTrace(vehicle, bearer, () => {})
   const download = async () => {
     if (!trace.file) throw new Error(trace.error || 'download unavailable')
-    trace.download()
-    return JSON.parse(await trace.file.text())
+    const data = JSON.parse(await trace.file.blob.text())
+    const container = document.createElement('div')
+    document.body.append(container)
+    const root = createRoot(container)
+    const clicked = new Promise<void>(resolve => container.addEventListener('click', () => setTimeout(resolve, 0), {once: true}))
+    root.render(createElement(TraceDownload, {trace}))
+    await clicked
+    root.unmount()
+    container.remove()
+    return data
   }
   const observer = new Room({ adaptiveStream: false, dynacast: false })
   const room = new Room({singlePeerConnection: false})

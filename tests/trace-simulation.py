@@ -139,8 +139,16 @@ keys:
             page = browser.new_page()
             page.goto(address + "/lab/index.html")
             try:
-                with page.expect_download(timeout=90000) as downloaded:
-                    data = page.evaluate("async ([s,n,m]) => (await import('./lab.js')).run(s,n,m)", [sfu, count, mixed])
+                page.evaluate("""([s,n,m]) => {
+                    window.result = import('./lab.js').then(lab => lab.run(s,n,m))
+                    window.result.catch(error => { window.runError = String(error) })
+                }""", [sfu, count, mixed])
+                page.wait_for_function("window.runError || document.querySelector('a[download]')", timeout=90000)
+                if page.evaluate("window.runError"):
+                    raise RuntimeError(page.evaluate("window.runError"))
+                with page.expect_download() as downloaded:
+                    page.get_by_role("link", name="下载追踪").click()
+                data = page.evaluate("window.result")
                 download = downloaded.value
                 assert download.suggested_filename == f"teleop-trace-car-2-{data['trace']['trace_id']}.json"
                 download.save_as(folder / "trace.json")

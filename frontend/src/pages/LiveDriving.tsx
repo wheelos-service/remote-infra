@@ -6,6 +6,7 @@ import { type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { isSingleFront, type FrontCamera } from '../lib/camera-view'
 import { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import { DashboardTrace } from '../lib/dashboard-trace'
+import TraceDownload from '../components/TraceDownload'
 import ThreeCameraView from './ThreeCameraView'
 import { DrivingControlPanel } from './DrivingControlPanel'
 import TeleopWorkbench, { type TeleopWorkbenchProps } from './TeleopWorkbench'
@@ -94,9 +95,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
       <button type="button" className="rounded border px-3 py-2 disabled:opacity-40"
         disabled={!trace.status || !!trace.status.stop_ms || trace.busy}
         onClick={() => void trace.stop()}>停止追踪</button>
-      <button type="button" className="rounded border px-3 py-2 disabled:opacity-40"
-        disabled={!trace.status?.stop_ms || trace.busy}
-        onClick={async () => { if (!trace.file) await trace.collect(); trace.download() }}>下载追踪</button>
+      <TraceDownload trace={trace} />
       {trace.status && <span role="status">{trace.status.stop_reason ? stopReasons[trace.status.stop_reason] ?? trace.status.stop_reason : '录制中'} · {Object.entries(trace.status.coverage).map(([name, c]) =>
         name + (c.last_seen_ms && (trace.status!.stop_ms || trace.status!.gateway_ms) - c.last_seen_ms < 8000 ? ' 已就绪' : ' 缺少覆盖') + (c.drops ? ' 丢弃 ' + c.drops : '')).join(' · ')}</span>}
       {trace.error && <span role="alert">{trace.error}</span>}

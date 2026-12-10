@@ -1,6 +1,6 @@
 # Dashboard trace
 
-Open a vehicle’s live workbench, wait for the viewing connection, then choose **开始追踪** (Start trace). **停止追踪** (Stop trace) closes the recording interval. **下载追踪** (Download trace) saves the version 1 JSON file. Recent diagnostics remain available in the control panel.
+Open a vehicle’s live workbench, wait for the viewing connection, then choose **开始追踪** (Start trace). **停止追踪** (Stop trace) closes the recording interval. Keep the workbench open while it prepares the file. When **下载追踪** (Download trace) becomes a link, select it to save the version 1 JSON file. If the transfer fails, **重试准备追踪文件** (Retry preparing trace file) fetches the stopped recording again. Recent diagnostics remain available in the control panel.
 
 A recording belongs to one operator, organization, vehicle and viewing participant. The browser binds each control session through its Gateway-issued session ID and its client instance ID. A viewer can record camera observations. Downloading command details requires the same owner and current control permission. The trace contains timing, identifiers and enumerated outcomes. Each producer selects these fields before upload. The Gateway applies a second allowlist at ingestion.
 

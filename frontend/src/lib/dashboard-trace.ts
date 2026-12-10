@@ -22,7 +22,8 @@ class TraceRequestError extends Error {
 
 export class DashboardTrace {
   status?: TraceStatus
-  file?: Blob
+  file?: {blob: Blob; url: string; name: string}
+  private transfer?: AbortController
   error = ''
   busy = false
   active = false
@@ -46,11 +47,11 @@ export class DashboardTrace {
   private readonly organization = requestOrganization()
 
   constructor(private vehicle: string, private bearer: string, private notify: () => void) {}
-  private async request(path: string, body?: unknown, download = false) {
+  private async request(path: string, body?: unknown, download?: AbortSignal) {
     const url = teleopConfig.gatewayUrl.replace(/\/$/, '') + '/api/vehicles/' + encodeURIComponent(this.vehicle) + '/traces' + path
     const response = await fetch(url, {method: download ? 'GET' : 'POST', cache: 'no-store',
       headers: {Authorization: 'Bearer ' + this.bearer, ...organizationHeaders(this.organization), 'Content-Type': 'application/json'},
-      body: body === undefined ? undefined : JSON.stringify(body), signal: AbortSignal.timeout(4000)})
+      body: body === undefined ? undefined : JSON.stringify(body), signal: download ?? AbortSignal.timeout(4000)})
     if (!response.ok) throw new TraceRequestError(response.status)
     return response
   }
@@ -99,7 +100,7 @@ export class DashboardTrace {
     try {
       await this.update('', {viewing_session_id: viewing})
       if (this.disposed) return
-      this.file = undefined; this.active = true; this.bound = ''; this.displayed = {}; this.queue = []; this.pending = undefined; this.drops = 0
+      this.clearFile(); this.active = true; this.bound = ''; this.displayed = {}; this.queue = []; this.pending = undefined; this.drops = 0
       this.renewed = performance.now()
       this.timer = setInterval(() => { void this.flush() }, 400)
       void this.flush()
@@ -181,7 +182,7 @@ export class DashboardTrace {
     finally { this.busy = false; this.notify() }
   }
   private finish() {
-    if (!this.finishing) this.finishing = this.drain().finally(() => { this.finishing = undefined })
+    if (!this.finishing) this.finishing = this.drain().finally(() => { this.finishing = undefined; if (!this.disposed) this.notify() })
     return this.finishing
   }
   private async drain() {
@@ -196,28 +197,37 @@ export class DashboardTrace {
     await new Promise(resolve => setTimeout(resolve, Math.max(0, deadline - performance.now())))
     if (!this.disposed && this.status?.trace_id === id) await this.collect()
   }
+  get preparingFile() { return Boolean(this.transfer || this.finishing || this.busy) }
+
   async collect() {
     const id = this.status?.trace_id
-    if (!id) return
-    try {
-      const file = await (await this.request('/' + id, undefined, true)).blob()
-      if (this.disposed || this.status?.trace_id !== id) return
-      this.file = file
-      this.error = ''
-    } catch (e) {
-      this.error = String(e)
-      if (e instanceof TraceRequestError && e.status === 404 && this.status?.trace_id === id) this.status = undefined
-    }
+    if (!id || this.disposed || this.transfer || this.file) return
+    const transfer = new AbortController()
+    this.transfer = transfer
+    this.error = ''
     this.notify()
+    try {
+      // A stopped recording can be 32 MiB. Keep the transfer alive until the
+      // whole body arrives or the workbench closes, independent of RPC timeouts.
+      const blob = await (await this.request('/' + id, undefined, transfer.signal)).blob()
+      if (transfer.signal.aborted || this.status?.trace_id !== id) return
+      this.file = {blob, url: URL.createObjectURL(blob), name: 'teleop-trace-' + this.vehicle + '-' + id + '.json'}
+    } catch (e) {
+      if (transfer.signal.aborted || this.status?.trace_id !== id) return
+      this.error = String(e)
+      if (e instanceof TraceRequestError && e.status === 404) this.status = undefined
+    } finally {
+      if (this.transfer === transfer) this.transfer = undefined
+      if (!this.disposed) this.notify()
+    }
   }
-  download() {
-    if (!this.file || !this.status) return
-    const url = URL.createObjectURL(this.file)
-    const a = document.createElement('a')
-    a.href = url; a.download = 'teleop-trace-' + this.vehicle + '-' + this.status.trace_id + '.json'
-    a.click(); setTimeout(() => URL.revokeObjectURL(url), 1000)
+  private clearFile() {
+    this.transfer?.abort()
+    this.transfer = undefined
+    if (this.file) URL.revokeObjectURL(this.file.url)
+    this.file = undefined
   }
   updateBearer(bearer: string) { this.bearer = bearer }
   attach() { this.disposed = false }
-  dispose() { this.active = false; this.disposed = true; clearInterval(this.timer) }
+  dispose() { this.active = false; this.disposed = true; clearInterval(this.timer); this.clearFile() }
 }
