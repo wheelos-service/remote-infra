@@ -175,3 +175,16 @@ The same runner validates 20 frontend snapshots across ten explicit preview
 scenarios. Existing Gateway and frontend suites additionally exercise duplicate/
 out-of-order packets, SQL partial-failure recovery, viewing expiry/cancellation,
 independent Rooms and pending-handover fences.
+
+## Dashboard trace simulation
+
+Use the pinned, patched LiveKit binary and the Apollo test-only `//modules/teleop:trace_simulator` target from the dashboard trace patches. The simulator uses generated camera frames, the actual SDK worker, a test Cyber writer, and synthetic chassis and Guardian handover evidence. All endpoints run on loopback. The Python runner needs Playwright, Chrome or Chromium, Go and the installed frontend dependencies.
+
+```sh
+python3 tests/trace-simulation.py --livekit /path/to/livekit-server \
+  --upstream-livekit /path/to/unmodified-livekit-server \
+  --simulator /path/to/bazel-bin/modules/teleop/trace_simulator \
+  --chrome /path/to/chrome --output /tmp/dashboard-trace-results
+```
+
+Pass the unmodified binary from the same pinned revision to check mixed-version coverage and observer reconnection. The steady-state comparison waits for video and for the observer to see the controller join the room roster. Each camera layout produces a downloaded trace and measured trace-off and trace-on control timing. The runner checks complete per-camera paths, a signed command with its returned ACK, replay rejection, confirmed handover, and watchdog faults during the recording comparison. [Trace format and build revisions](../docs/dashboard-trace.md)

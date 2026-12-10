@@ -1,0 +1,252 @@
+diff --git a/modules/teleop/BUILD b/modules/teleop/BUILD
+--- a/modules/teleop/BUILD
++++ b/modules/teleop/BUILD
+@@ -512,3 +512,15 @@
+         "@sdk_kit//livekit:worker_runtime",
+     ],
+ )
++
++cc_binary(
++    name = "trace_simulator",
++    testonly = True,
++    srcs = ["tests/trace_simulator.cc"],
++    target_compatible_with = ["@platforms//os:linux"],
++    deps = [
++        ":cyber_adapter",
++        ":media",
++        "@sdk_kit//livekit:worker_runtime",
++    ],
++)
+diff --git a/modules/teleop/include/vehicle_edge/media_service.h b/modules/teleop/include/vehicle_edge/media_service.h
+--- a/modules/teleop/include/vehicle_edge/media_service.h
++++ b/modules/teleop/include/vehicle_edge/media_service.h
+@@ -26,6 +26,7 @@
+ #include "vehicle_edge/corridor_ingress.h"
+ #include "vehicle_edge/encoded_video.h"
+ #include "vehicle_edge/media_demand.h"
++#include "vehicle_edge/trace_reporter.h"
+ 
+ namespace vehicle_edge {
+ 
+@@ -118,6 +119,7 @@
+   std::atomic<std::uint64_t> demand_err_{0};
+   std::atomic<std::uint64_t> frames_sent_{0};
+   std::atomic<std::uint64_t> frames_dropped_{0};
++  std::unique_ptr<TraceReporter> trace_;
+   std::unique_ptr<ControlService> control_;
+   std::thread poll_thread_;
+   std::thread media_thread_;
+diff --git a/modules/teleop/src/control/control_service.cc b/modules/teleop/src/control/control_service.cc
+--- a/modules/teleop/src/control/control_service.cc
++++ b/modules/teleop/src/control/control_service.cc
+@@ -17,6 +17,8 @@
+ #include <algorithm>
+ #include <iostream>
+ #include <stdexcept>
++
++#include "vehicle_edge/trace_reporter.h"
+ 
+ namespace vehicle_edge {
+ 
+@@ -63,8 +65,29 @@
+                                     SteadyTime received) {
+   std::lock_guard<std::mutex> lock(mutex_);
+   const auto now = std::chrono::steady_clock::now();
+-  auto out = FormatFeedback(
+-      receiver_.Receive(sender, body, received, now, UnixMilliseconds()));
++  auto verified =
++      receiver_.Receive(sender, body, received, now, UnixMilliseconds());
++  if (TraceReporter::Active() && verified["session_id"].isString() &&
++      sender == "control-" + verified["session_id"].asString()) {
++    int64_t attempted = -1;
++    if (body.size() <= 4096) {
++      try {
++        auto packet = ParseHTTPJSON(body);
++        if (packet.isObject() && packet["sequence"].isInt64() &&
++            packet["session_id"] == verified["session_id"])
++          attempted = packet["sequence"].asInt64();
++      } catch (...) {
++      }
++    }
++    auto outcome = verified;
++    if (verified.isMember("rejected")) {
++      outcome["status"] = "REJECTED";
++      outcome["last_rejection"] = verified["rejected"];
++    }
++    TraceReporter::Control(config_.vehicle_id, "command.validated", outcome, -1,
++                           attempted);
++  }
++  auto out = FormatFeedback(std::move(verified));
+   const double proc_ms =
+       now >= received
+           ? std::chrono::duration<double, std::milli>(now - received).count()
+@@ -98,6 +121,8 @@
+   auto out = FormatFeedback(receiver_.Feedback());
+   QueueAuditIfTransitionLocked(out);
+   EmitSinkIfChanged(out);
++  if (TraceReporter::Active())
++    TraceReporter::Control(config_.vehicle_id, "feedback.created", out);
+   return out;
+ }
+ 
+diff --git a/modules/teleop/src/control/teleop_client.cc b/modules/teleop/src/control/teleop_client.cc
+--- a/modules/teleop/src/control/teleop_client.cc
++++ b/modules/teleop/src/control/teleop_client.cc
+@@ -14,8 +14,10 @@
+ 
+ #include "vehicle_edge/teleop_client.h"
+ 
++#include <stdexcept>
++
+ #include "vehicle_edge/state_cache.h"
+-#include <stdexcept>
++#include "vehicle_edge/trace_reporter.h"
+ 
+ namespace vehicle_edge {
+ 
+@@ -62,6 +64,13 @@
+   ack["revision"] = Json::Int64(revision);
+   ack["edge_revocation_applied"] = true;
+   ack["vehicle_handover_confirmed"] = vehicle_handover_confirmed;
++  if (TraceReporter::Active()) {
++    Json::Value detail;
++    detail["session_id"] = session_id;
++    detail["revision"] = Json::Int64(revision);
++    detail["receiver_instance_id"] = instance;
++    TraceReporter::Control(vehicle_id_, "handover.submitted", detail);
++  }
+   const auto response = client_.Post(
+       "/api/vehicles/" + vehicle_id_ + "/control/handover/ack/" + instance, EncodeJSON(ack));
+   return response.status == (vehicle_handover_confirmed ? 204 : 202);
+diff --git a/modules/teleop/src/cyber/cyber_adapter.cc b/modules/teleop/src/cyber/cyber_adapter.cc
+--- a/modules/teleop/src/cyber/cyber_adapter.cc
++++ b/modules/teleop/src/cyber/cyber_adapter.cc
+@@ -18,6 +18,8 @@
+ #include <chrono>
+ #include <cmath>
+ #include <iostream>
++
++#include "vehicle_edge/trace_reporter.h"
+ 
+ namespace vehicle_edge {
+ namespace {
+@@ -521,7 +523,12 @@
+       last_steering_target_ = 0.0;
+     }
+     record_latency(&cmd);
+-    WriteCommand(cmd, active_takeover_ ? "neutral_hold" : "neutral_reset");
++    if (WriteCommand(cmd,
++                     active_takeover_ ? "neutral_hold" : "neutral_reset") &&
++        TraceReporter::Active())
++      TraceReporter::Control(feedback["vehicle_id"].asString(),
++                             "command.cyber_published", feedback, -1,
++                             accepted_seq);
+     return;
+   }
+ 
+@@ -561,7 +568,10 @@
+     record_latency(&cmd);
+     std::cerr << "[teleop_cyber] status=ESTOP accepted_seq=" << accepted_seq
+               << " cyber_seq=" << cmd.header().sequence_num() << "\n";
+-    WriteCommand(cmd, "brake");
++    if (WriteCommand(cmd, "brake") && TraceReporter::Active())
++      TraceReporter::Control(feedback["vehicle_id"].asString(),
++                             "command.cyber_published", feedback, -1,
++                             accepted_seq);
+     return;
+   }
+ 
+@@ -591,7 +601,10 @@
+   active_takeover_ = true;
+   last_steering_target_ = steering_target;
+   record_latency(&cmd);
+-  WriteCommand(cmd, "motion");
++  if (WriteCommand(cmd, "motion") && TraceReporter::Active())
++    TraceReporter::Control(feedback["vehicle_id"].asString(),
++                           "command.cyber_published", feedback, -1,
++                           accepted_seq);
+ }
+ 
+ }  // namespace vehicle_edge
+diff --git a/modules/teleop/src/media/media_service.cc b/modules/teleop/src/media/media_service.cc
+--- a/modules/teleop/src/media/media_service.cc
++++ b/modules/teleop/src/media/media_service.cc
+@@ -279,6 +279,8 @@
+     if (config_path_.empty())
+       throw std::invalid_argument("media requires config path");
+     InitializeHTTPTransport();
++    trace_ =
++        std::make_unique<TraceReporter>(config_, "apollo", token_provider_);
+     wake_fd_ = eventfd(0, EFD_NONBLOCK | EFD_CLOEXEC);
+     if (wake_fd_ < 0)
+       throw std::runtime_error("media wakeup descriptor unavailable");
+@@ -329,6 +331,13 @@
+ FrameResult MediaService::SubmitEncodedFrame(EncodedFrame frame) {
+   if (stop_ || config_.camera_source != "h264_annexb")
+     return FrameResult::INACTIVE;
++  if (TraceReporter::Active() && frame.camera_index < 3) {
++    static const char* names[] = {"left", "center", "right"};
++    TraceReporter::Frame(
++        config_.vehicle_id, "frame.capture",
++        config_.camera_layout == "three" ? names[frame.camera_index] : "front",
++        frame.capture_time_us, frame.capture_monotonic_us);
++  }
+   const auto result =
+       video_.Submit(std::move(frame), std::chrono::steady_clock::now());
+   if (result == FrameResult::ACCEPTED && wake_fd_ >= 0) {
+diff --git a/modules/teleop/tests/trace_simulator.cc b/modules/teleop/tests/trace_simulator.cc
+new file mode 100644
+--- /dev/null
++++ b/modules/teleop/tests/trace_simulator.cc
+@@ -0,0 +1,51 @@
++// Isolated end-to-end trace fixture. No Cyber node or hardware writer.
++#include <fstream>
++#include <iostream>
++#include <thread>
++
++#include "vehicle_edge/cyber_adapter.h"
++#include "vehicle_edge/media_backend.h"
++#include "vehicle_edge/media_service.h"
++
++int main(int argc, char** argv) {
++  if (argc < 2 || argc > 3) return 2;
++  try {
++    std::ifstream file(argv[1]);
++    Json::Value json;
++    file >> json;
++    if (!vehicle_edge::LoopbackURL(json["gateway_url"].asString()) ||
++        !vehicle_edge::LoopbackURL(json["token_url"].asString()) ||
++        json["livekit_url"].asString().find("ws://127.0.0.1:") != 0 ||
++        json["camera_source"] != "simulation" || json["vehicle_id"] != "car-2")
++      return 2;
++    if (argc == 2)
++      return vehicle_edge::RunMediaBackend(
++          vehicle_edge::ParseMediaWorkerConfig(json));
++    auto config = vehicle_edge::ParseConfig(json);
++    config.media_worker_path = "/proc/self/exe";
++    auto cache = std::make_shared<vehicle_edge::StateCache>();
++    vehicle_edge::CyberControlPublisher sink(
++        cache, "test-writer",
++        [](const apollo::control::ControlCommand&) { return true; });
++    vehicle_edge::MediaService media(
++        config, argv[1], cache, "trace-test",
++        [&](const Json::Value& feedback) { sink.Publish(feedback); });
++    for (int i = 0; i < 1200; ++i) {
++      const auto now = std::chrono::steady_clock::now();
++      const auto wall = vehicle_edge::UnixMilliseconds();
++      vehicle_edge::ChassisState chassis;
++      chassis.driving_mode = "COMPLETE_MANUAL";
++      chassis.speed_mps = 0;
++      cache->UpdateChassis(chassis, {wall, {}, "canbus"}, now);
++      Json::Value state;
++      state["state"] = "MANUAL";
++      cache->UpdateVehicleStatus(state, {wall, {}, "guardian"}, now);
++      std::this_thread::sleep_for(std::chrono::milliseconds(50));
++    }
++    media.Stop();
++  } catch (const std::exception& e) {
++    std::cerr << e.what() << "\n";
++    return 1;
++  }
++  return 0;
++}

@@ -1,0 +1,413 @@
+diff --git a/auth/BUILD.bazel b/auth/BUILD.bazel
+--- a/auth/BUILD.bazel
++++ b/auth/BUILD.bazel
+@@ -14,11 +14,13 @@
+ cc_library(
+     name = "vehicle_auth_sdk",
+     srcs = [
++        "trace_reporter.cc",
+         "auth_client.cc",
+         "auth_config.cc",
+         "http_client.cc",
+     ],
+     hdrs = [
++        "include/vehicle_edge/trace_reporter.h",
+         "include/vehicle_edge/auth_client.h",
+         "include/vehicle_edge/auth_config.h",
+         "include/vehicle_edge/http_client.h",
+diff --git a/auth/include/vehicle_edge/trace_reporter.h b/auth/include/vehicle_edge/trace_reporter.h
+new file mode 100644
+--- /dev/null
++++ b/auth/include/vehicle_edge/trace_reporter.h
+@@ -0,0 +1,41 @@
++#pragma once
++
++#include <atomic>
++#include <condition_variable>
++#include <deque>
++#include <thread>
++
++#include "vehicle_edge/auth_client.h"
++
++namespace vehicle_edge {
++
++// One per vehicle runtime or isolated media worker. Only the reporting thread
++// performs HTTP. The hot paths try the queue lock once and never wait for it.
++class TraceReporter {
++ public:
++  TraceReporter(const AuthConfig& config, const std::string& component,
++                std::shared_ptr<SharedTokenProvider> provider = {});
++  ~TraceReporter();
++  static bool Active() noexcept;
++  static double Now();
++  static void Frame(const std::string& vehicle, const char* stage,
++                    const char* camera, int64_t source_stamp_us,
++                    int64_t monotonic_capture_us,
++                    const char* source_clock = "vehicle_realtime");
++  static void Control(const std::string& vehicle, const char* stage,
++                      const Json::Value& fields, double local_ms = -1,
++                      int64_t attempted_sequence = -1);
++
++ private:
++  static void Offer(const std::string& vehicle, Json::Value event);
++  void Run(const AuthConfig&, std::shared_ptr<SharedTokenProvider>);
++  std::string vehicle_, component_;
++  std::deque<Json::Value> queue_;
++  std::atomic<uint64_t> drops_{0};
++  std::atomic<bool> stop_{false};
++  std::thread worker_;
++  std::mutex wait_mutex_;
++  std::condition_variable wake_;
++};
++
++}  // namespace vehicle_edge
+diff --git a/auth/trace_reporter.cc b/auth/trace_reporter.cc
+new file mode 100644
+--- /dev/null
++++ b/auth/trace_reporter.cc
+@@ -0,0 +1,184 @@
++#include "vehicle_edge/trace_reporter.h"
++
++#include <fstream>
++#include <map>
++#include <set>
++
++namespace vehicle_edge {
++namespace {
++std::mutex queue_lock;
++TraceReporter* current = nullptr;
++std::atomic<bool> active{false};
++}  // namespace
++
++double TraceReporter::Now() {
++  return std::chrono::duration<double, std::milli>(
++             std::chrono::steady_clock::now().time_since_epoch())
++      .count();
++}
++bool TraceReporter::Active() noexcept {
++  return active.load(std::memory_order_relaxed);
++}
++TraceReporter::TraceReporter(const AuthConfig& cfg,
++                             const std::string& component,
++                             std::shared_ptr<SharedTokenProvider> provider)
++    : vehicle_(cfg.vehicle_id), component_(component) {
++  std::lock_guard<std::mutex> guard(queue_lock);
++  if (current || cfg.gateway_url.empty()) return;
++  worker_ = std::thread([this, cfg, provider] {
++    try {
++      Run(cfg, provider);
++    } catch (...) {
++      active = false;
++    }
++  });
++  current = this;
++}
++TraceReporter::~TraceReporter() {
++  stop_ = true;
++  wake_.notify_all();
++  if (worker_.joinable()) worker_.join();
++  std::lock_guard<std::mutex> guard(queue_lock);
++  if (current == this) {
++    active = false;
++    current = nullptr;
++  }
++}
++namespace {
++std::atomic<uint64_t> contended{0};
++}
++void TraceReporter::Offer(const std::string& vehicle, Json::Value event) {
++  std::unique_lock<std::mutex> guard(queue_lock, std::try_to_lock);
++  if (!guard) {
++    ++contended;
++    return;
++  }
++  if (!current || current->vehicle_ != vehicle || !active) return;
++  if (current->queue_.size() == 512) {
++    ++current->drops_;
++    return;
++  }
++  current->queue_.push_back(std::move(event));
++}
++void TraceReporter::Frame(const std::string& vehicle, const char* stage,
++                          const char* camera, int64_t stamp, int64_t captured,
++                          const char* source_clock) {
++  if (!Active()) return;
++  Json::Value e;
++  e["stage"] = stage;
++  e["local_ms"] = Now();
++  e["camera"] = camera;
++  if (stamp > 0) {
++    e["source_stamp_us"] = Json::Int64(stamp);
++    e["source_clock"] = source_clock;
++  }
++  if (captured > 0) {
++    e["capture_ms"] = captured / 1000.;
++    e["capture_clock"] = "vehicle_monotonic";
++  }
++  Offer(vehicle, std::move(e));
++}
++void TraceReporter::Control(const std::string& vehicle, const char* stage,
++                            const Json::Value& fields, double local,
++                            int64_t attempted) {
++  if (!Active() || !fields["session_id"].isString() ||
++      fields["session_id"].asString().size() != 36)
++    return;
++  Json::Value e;
++  e["stage"] = stage;
++  e["local_ms"] = local >= 0 ? local : Now();
++  for (auto key : {"session_id", "receiver_instance_id", "revision",
++                   "accepted_sequence", "status", "reason"})
++    if (fields.isMember(key)) e[key] = fields[key];
++  if (fields["last_rejection"].isString() &&
++      !fields["last_rejection"].asString().empty())
++    e["reason"] = fields["last_rejection"];
++  if (attempted >= 0) e["sequence"] = Json::Int64(attempted);
++  Offer(vehicle, std::move(e));
++}
++
++void TraceReporter::Run(const AuthConfig& cfg,
++                        std::shared_ptr<SharedTokenProvider> provider) {
++  std::string instance;
++  std::ifstream("/proc/sys/kernel/random/uuid") >> instance;
++  if (instance.size() != 36) return;
++  AuthenticatedClient http(cfg, std::move(provider));
++  const std::string path = "/api/vehicles/" + vehicle_ + "/traces/";
++  Json::StreamWriterBuilder writer;
++  writer["indentation"] = "";
++  using Targets = std::map<std::string, std::set<std::string>>;
++  Targets previous;
++  std::map<std::string, uint64_t> lost;
++  uint64_t batch = 0;
++  while (!stop_) {
++    try {
++      const double start = Now();
++      auto response = http.Get(path + "vehicle/active", {500, 1500});
++      const double end = Now();
++      if (response.status != 200)
++        throw std::runtime_error("trace discovery unavailable");
++      auto discovery = ParseHTTPJSON(response.body);
++      Targets next;
++      for (const auto& target : discovery["targets"]) {
++        const auto id = target["trace_id"].asString();
++        if (id.size() != 36 ||
++            id.find_first_not_of("0123456789abcdef-") != std::string::npos)
++          continue;
++        auto& sessions = next[id];
++        for (const auto& session : target["sessions"])
++          sessions.insert(session.asString());
++      }
++      std::deque<Json::Value> events;
++      {
++        std::lock_guard<std::mutex> guard(queue_lock);
++        events.swap(queue_);
++        active = !next.empty();
++      }
++      const auto dropped = drops_.exchange(0) + contended.exchange(0);
++      Targets recipients = previous;
++      for (const auto& t : next) recipients[t.first] = t.second;
++      for (const auto& target : recipients) {
++        Json::Value b;
++        b["instance"] = instance;
++        b["component"] = component_;
++        b["clock"]["local_ms"] = (start + end) / 2;
++        b["clock"]["gateway_ms"] = discovery["gateway_ms"];
++        b["clock"]["uncertainty_ms"] = (end - start) / 2 + 1;
++        b["events"] = Json::Value(Json::arrayValue);
++        lost[target.first] += dropped;
++        auto send = [&] {
++          b["batch"] = Json::UInt64(++batch);
++          b["drops"] = Json::UInt64(lost[target.first]);
++          try {
++            if (http.Post(path + target.first + "/vehicle",
++                          Json::writeString(writer, b), {500, 1500})
++                    .status == 204)
++              lost[target.first] = 0;
++            else
++              lost[target.first] += b["events"].size();
++          } catch (...) {
++            lost[target.first] += b["events"].size();
++          }
++          b["events"] = Json::Value(Json::arrayValue);
++        };
++        for (const auto& event : events) {
++          if (event.isMember("session_id") &&
++              !target.second.count(event["session_id"].asString()))
++            continue;
++          b["events"].append(event);
++          if (b["events"].size() == 128) send();
++        }
++        send();
++        if (!next.count(target.first)) lost.erase(target.first);
++      }
++      previous = std::move(next);
++    } catch (...) {
++      active = false;
++    }
++    std::unique_lock<std::mutex> lock(wait_mutex_);
++    wake_.wait_for(lock, std::chrono::milliseconds(active ? 300 : 2000),
++                   [&] { return stop_.load(); });
++  }
++}
++
++}  // namespace vehicle_edge
+diff --git a/livekit/media_backend.cc b/livekit/media_backend.cc
+--- a/livekit/media_backend.cc
++++ b/livekit/media_backend.cc
+@@ -14,6 +14,8 @@
+ 
+ #include "vehicle_edge/media_backend.h"
+ 
++#include <livekit/encoded_video_source.h>
++#include <livekit/livekit.h>
+ #include <poll.h>
+ #include <signal.h>
+ #include <sys/prctl.h>
+@@ -31,12 +33,10 @@
+ #include <string>
+ #include <vector>
+ 
+-#include <livekit/encoded_video_source.h>
+-#include <livekit/livekit.h>
+-
+ #include "vehicle_edge/auth_client.h"
+ #include "vehicle_edge/corridor_packet.h"
+ #include "vehicle_edge/encoded_video.h"
++#include "vehicle_edge/trace_reporter.h"
+ 
+ namespace vehicle_edge {
+ namespace {
+@@ -227,8 +227,9 @@
+ struct ControlDelegate : livekit::RoomDelegate {
+   bool enabled = false;
+   std::atomic<bool> failed{false};
+-  explicit ControlDelegate(const vehicle_edge::MediaWorkerConfig &config)
+-      : enabled(config.control_mode == "cyber") {}
++  const std::string vehicle;
++  explicit ControlDelegate(const vehicle_edge::MediaWorkerConfig& config)
++      : enabled(config.control_mode == "cyber"), vehicle(config.vehicle_id) {}
+   void onUserPacketReceived(
+       livekit::Room &, const livekit::UserDataPacketEvent &event) override {
+     if (!enabled || event.topic != "vehicle.control.v2" ||
+@@ -249,6 +250,26 @@
+         send(3, body.data(), body.size(), MSG_DONTWAIT | MSG_NOSIGNAL) !=
+             static_cast<ssize_t>(body.size()))
+       failed = true;
++    if (vehicle_edge::TraceReporter::Active()) {
++      try {
++        const auto wire =
++            vehicle_edge::ParseHTTPJSON(packet["body"].asString());
++        if (!wire["session_id"].isString() || !wire["sequence"].isInt64() ||
++            event.participant->identity() !=
++                "control-" + wire["session_id"].asString())
++          return;
++        Json::Value receipt;
++        for (const auto* key :
++             {"session_id", "revision", "receiver_instance_id"})
++          receipt[key] = wire[key];
++        vehicle_edge::TraceReporter::Control(
++            vehicle, "command.received", receipt,
++            packet["received_ns"].asInt64() / 1000000.0,
++            wire["sequence"].asInt64());
++      } catch (...) {
++        // The supervisor independently validates the complete command.
++      }
++    }
+   }
+ };
+ 
+@@ -425,9 +446,10 @@
+   return pixels;
+ }
+ 
+-void SimulationFrame(livekit::VideoSource *source, std::uint64_t sequence,
+-                     int view, const std::vector<std::uint8_t> &pattern,
+-                     const BenchClockSample &sample) {
++void SimulationFrame(const std::string& vehicle, livekit::VideoSource* source,
++                     std::uint64_t sequence, int view,
++                     const std::vector<std::uint8_t>& pattern,
++                     const BenchClockSample& sample) {
+   constexpr int width = generated_width;
+   constexpr int height = generated_height;
+   const auto generated = std::chrono::steady_clock::now();
+@@ -440,7 +462,25 @@
+                 pattern.data() + (y * generated_stride + shift) * 4, width * 4);
+   }
+   StampGeneratedFrame(pixels, width, view, sample, generated);
+-  source->captureFrame(frame);
++  if (vehicle_edge::TraceReporter::Active()) {
++    const char* camera = view < 0    ? "front"
++                         : view == 0 ? "left"
++                         : view == 1 ? "center"
++                                     : "right";
++    const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
++                        generated.time_since_epoch())
++                        .count();
++    livekit::VideoCaptureOptions opts;
++    opts.metadata.emplace();
++    opts.metadata->user_timestamp_us = us;
++    vehicle_edge::TraceReporter::Frame(vehicle, "frame.capture", camera, us, us,
++                                       "vehicle_monotonic");
++    source->captureFrame(frame, opts);
++    vehicle_edge::TraceReporter::Frame(vehicle, "frame.published", camera, us,
++                                       us, "vehicle_monotonic");
++  } else {
++    source->captureFrame(frame);
++  }
+ }
+ 
+ }  // namespace
+@@ -473,6 +513,7 @@
+   if (!Authorized(update)) return 0;
+   // SDK diagnostics are suppressed: upstream transport errors may contain URLs.
+   SDKLifetime sdk;
++  vehicle_edge::TraceReporter trace(config, "sdk");
+   {
+     ControlDelegate control(config);
+     livekit::Room room;
+@@ -545,6 +586,8 @@
+         options.source = livekit::TrackSource::SOURCE_CAMERA;
+         options.simulcast = false;
+         options.video_encoding = livekit::VideoEncodingOptions{1500000, 30.0};
++        options.frame_metadata_features.emplace();
++        options.frame_metadata_features->user_timestamp = true;
+         participant->publishTrack(track, options);
+         patterns.push_back(
+             StripePattern(three ? static_cast<int>(patterns.size()) : -1));
+@@ -629,6 +672,9 @@
+           participant->publishData(
+               std::vector<std::uint8_t>(body.begin(), body.end()), true, {},
+               "vehicle.control.feedback.v2");
++          if (TraceReporter::Active())
++            TraceReporter::Control(config.vehicle_id, "feedback.sent",
++                                   update.control_feedback);
+           last_control_feedback = body;
+           next_control = now + std::chrono::milliseconds(50);
+         }
+@@ -753,7 +799,17 @@
+             }
+           }
+           input_frame.data = std::move(frame->data);
+-          if (!encoded_sources[cam]->captureFrame(input_frame)) {
++          if (encoded_sources[cam]->captureFrame(input_frame)) {
++            if (TraceReporter::Active()) {
++              const char* camera = !three     ? "front"
++                                   : cam == 0 ? "left"
++                                   : cam == 1 ? "center"
++                                              : "right";
++              TraceReporter::Frame(config.vehicle_id, "frame.published", camera,
++                                   frame->capture_time_us,
++                                   frame->capture_monotonic_us);
++            }
++          } else {
+             waiting_keyframe[cam] = true;
+             feedback.keyframe_requested = true;
+             feedback.camera_mask |= (1u << cam);
+@@ -764,7 +820,7 @@
+         for (std::size_t view = 0; view < sources.size(); ++view) {
+           Drain(&update);
+           if (!Authorized(update)) break;
+-          SimulationFrame(sources[view].get(), sequence,
++          SimulationFrame(config.vehicle_id, sources[view].get(), sequence,
+                           three ? static_cast<int>(view) : -1, patterns[view],
+                           clock_sample);
+         }

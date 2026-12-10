@@ -425,6 +425,13 @@ class DeploymentTest(unittest.TestCase):
                 state = Path(directory)
                 deploy.prepare(state)
                 services = json.loads((state / 'compose.json').read_text())['services']
+                trace_env = services['livekit']['environment']
+                key = trace_env['TELEOP_TRACE_SFU_KEY']
+                self.assertEqual(key, services['gateway']['environment']['TELEOP_TRACE_SFU_KEY'])
+                self.assertNotEqual(key, services['gateway']['environment']['LIVEKIT_API_SECRET'])
+                self.assertNotIn(key, (state / 'runtime-config.js').read_text())
+                self.assertEqual(trace_env['TELEOP_TRACE_GATEWAY'],
+                                 f"http://{'caddy' if local else 'gateway'}:8080/internal/traces/livekit")
                 if local:
                     self.assertNotIn('ports', services['livekit'])
                     self.assertEqual(services['gateway']['network_mode'], 'service:caddy')

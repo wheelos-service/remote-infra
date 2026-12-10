@@ -32,6 +32,7 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/fleet-map.ts', out: 'fleet-map' },
     { in: 'src/lib/mock-fleet.ts', out: 'mock-fleet' },
     { in: 'src/lib/teleop-config.ts', out: 'teleop-config' },
+    { in: 'src/lib/dashboard-trace.ts', out: 'dashboard-trace' },
     { in: 'src/lib/dashboard-data.ts', out: 'dashboard-data' },
     { in: 'src/lib/fleet-overview.ts', out: 'fleet-overview' },
     { in: 'src/lib/vehicle-alerts.ts', out: 'vehicle-alerts' },
@@ -3479,4 +3480,47 @@ test('H.264 capture stamp is camera and epoch bound, and a displayed frame expir
   }
   bytes[6] ^= 1
   assert.equal(decodeCaptureStamp(bytes, 2, 12345), undefined)
+})
+
+test('trace records callback identity, bounded queue loss and only displayed frame references on dispatch', async () => {
+  const { DashboardTrace } = await loadBundle('dashboard-trace')
+  const originalFetch = globalThis.fetch
+  const batches = []
+  const status = {trace_id: 'test-trace', gateway_ms: Date.now(), start_ms: Date.now(), coverage: {}}
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/browser')) batches.push(JSON.parse(init.body))
+    return Response.json(status)
+  }
+  const trace = new DashboardTrace('car-test', 'test', () => {})
+  try {
+    trace.frame('front', {sid: 'TR_old'}, {rtpTimestamp: 55})
+    await trace.start('viewing')
+    await trace.flush()
+    const track = {sid: 'TR_new'}
+    trace.frame('left', track, {rtpTimestamp: 0xffffffff})
+    trace.frame('left', track, {rtpTimestamp: 0})
+    trace.frame('right', {sid: 'TR_right'}, {})
+    trace.control({stage:'command.dispatched',session_id:'session',revision:1,sequence:2})
+    for (let i=0;i<1040;i++) trace.frame('right', track, {})
+    await trace.flush()
+    const batch = batches.at(-1)
+    assert.equal(batch.events.length, 200)
+    assert.equal(batch.drops, 20)
+    assert.equal(batch.events[0].track_sid, 'TR_new')
+    assert.equal(batch.events[1].subscriber_rtp, 0)
+    assert.equal(batch.events[1].generation, batch.events[0].generation)
+    assert.notEqual(batch.events[2].generation, batch.events[1].generation)
+    assert.equal(batch.events[2].subscriber_rtp, undefined)
+    assert.deepEqual(batch.events[3].displayed_frames, {left:2, right:3})
+    // A lost HTTP response can leave the accepted batch pending locally.
+    let first = true
+    globalThis.fetch = async (_url, init) => {
+      batches.push(JSON.parse(init.body))
+      if (first) { first = false; throw new Error('response lost') }
+      return Response.json(status)
+    }
+    await trace.flush()
+    await trace.flush()
+    assert.deepEqual(batches.at(-2), batches.at(-1))
+  } finally { trace.dispose(); globalThis.fetch = originalFetch }
 })

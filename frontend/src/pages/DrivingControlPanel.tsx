@@ -5,6 +5,7 @@ import { ControlSessionClient, isControlReady, steeringAlignedHold } from '../li
 import { applyControlSafetyStrategy, type ControlSafetyEvent } from '../lib/control-safety'
 import { CONTROL_TIMING } from '../lib/control-timing'
 import type { ControlCommand, Gear } from '../lib/control-protocol'
+import type { DashboardTrace } from '../lib/dashboard-trace'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import {
   ControlInput, GamepadInput, bindGamepadInput, bindKeyboardInput,
@@ -18,7 +19,7 @@ function withinBudget(promise: Promise<void>, message: string): Promise<void> {
   ])
 }
 
-export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onGearChange, diagnostics }: {
+export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onGearChange, diagnostics, trace }: {
   vehicleId: string
   bearer: string
   requestBlocker?: string
@@ -28,6 +29,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   onBusyChange: (busy: boolean) => void
   onIntent: (vehicleId: string, command?: ControlCommand) => void
   onGearChange: (gear: Gear | 'P' | undefined) => void
+  trace?: DashboardTrace
   diagnostics?: TeleopDiagnosticsBuffer
 }) {
   const controller = useRef<ControlSessionClient | undefined>(undefined)
@@ -285,7 +287,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
           destinationIdentities: [`vehicle-${vehicleId}`] })
       },
       disconnect: async () => { await room.disconnect() },
-    }, changed, undefined, verifyVideo)
+    }, changed, undefined, verifyVideo, trace)
     next.setMediaReady(mediaReady.current)
     controller.current = next
     room.on(RoomEvent.DataReceived, (body, participant, kind, topic) => {

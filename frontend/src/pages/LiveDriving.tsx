@@ -1,10 +1,11 @@
-import React, { useCallback, useEffect, useRef, useState } from 'react'
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useAuth } from '../app/AuthProvider'
 import { useVehicles } from '../hooks/use-vehicles'
 import { useDrivingCameras } from '../hooks/use-driving-cameras'
 import { type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { isSingleFront, type FrontCamera } from '../lib/camera-view'
 import { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
+import { DashboardTrace } from '../lib/dashboard-trace'
 import ThreeCameraView from './ThreeCameraView'
 import { DrivingControlPanel } from './DrivingControlPanel'
 import TeleopWorkbench, { type TeleopWorkbenchProps } from './TeleopWorkbench'
@@ -20,6 +21,11 @@ import { canControlVehicle, hasVehicleContext } from '../lib/organization-contex
 
 import { useBenchCameras } from '../hooks/use-bench-cameras'
 
+const stopReasons: Record<string, string> = {
+  operator: '已停止', lease_expired: '追踪租约已过期', duration_limit: '已达到 10 分钟上限',
+  size_limit: '已达到 32 MiB 上限', viewing_ended: '监看已结束',
+}
+
 function viewingStatus(cameras: ReturnType<typeof useDrivingCameras>) {
   const single = isSingleFront(cameras.tracks)
   const names = single ? ['front'] as const : ['left', 'center', 'right'] as const
@@ -33,8 +39,15 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
   vehicleId: string; bearer: string; onBusyChange: (busy: boolean) => void; onClose: () => void; observeOnly: boolean
   row: OverviewVehicle; onMonitor: () => void; controlDenied: boolean
 }) {
+  const [, refreshTrace] = useState(0)
+  const trace = useMemo(() => new DashboardTrace(vehicleId, bearer, () => refreshTrace(n => n + 1)), [vehicleId])
+  useEffect(() => trace.updateBearer(bearer), [trace, bearer])
+  useEffect(() => { trace.attach(); return () => trace.dispose() }, [trace])
   const diagnostics = useRef(new TeleopDiagnosticsBuffer())
   const cameras = useDrivingCameras(vehicleId, bearer, true, diagnostics.current)
+  useEffect(() => {
+    if (trace.active && cameras.connected && trace.status?.participant !== 'observer-' + cameras.viewingSession) void trace.stop()
+  }, [trace, cameras.connected, cameras.viewingSession])
   const bench = useBenchCameras(vehicleId, bearer, !observeOnly, cameras.connected, cameras.tracks, cameras.frames, diagnostics.current)
   const drivingEnabled = !observeOnly && bench.eligible
   const [busy, setBusy] = useState(false)
@@ -49,9 +62,9 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
   const onBusy = useCallback((value: boolean) => { setBusy(value); onBusyChange(value) }, [onBusyChange])
   const onIntent = useCallback(() => {}, [])
   const trackChanged = useCallback((camera: FrontCamera, live: boolean, track?: CameraFeedTrack) => {
-    if (!live) bench.invalidate(track)
+    if (!live) { trace.clearFrame(camera); bench.invalidate(track) }
     reportFrame(camera, live, track)
-  }, [bench.invalidate, reportFrame])
+  }, [bench.invalidate, reportFrame, trace])
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (busy) { event.preventDefault(); event.returnValue = '' }
@@ -65,15 +78,29 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
       speedKph={row.speed ?? undefined} batteryPercent={row.battery ?? undefined}
       runModeLabel={row.modeLabel} locationLabel={row.locationReason} authenticated busy={busy} observeOnly={!drivingEnabled}
       onBack={onClose} onMonitor={onMonitor} videoStatus={viewingStatus(cameras)}
-      cameraView={<ThreeCameraView key={cameras.playbackEpoch} vehicleId={vehicleId} tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled} onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onPresented={bench.present} onSample={drivingEnabled ? bench.sample : undefined} />}
+      cameraView={<ThreeCameraView key={cameras.playbackEpoch} vehicleId={vehicleId} tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled} onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onPresented={(camera, track, count, metadata) => { bench.present(camera, track, count); trace.frame(camera, track, metadata) }} onSample={drivingEnabled ? bench.sample : undefined} />}
       controlPanel={drivingEnabled
-      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onGearChange={setSessionGear} onIntent={onIntent} diagnostics={diagnostics.current} />
+      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onGearChange={setSessionGear} onIntent={onIntent} diagnostics={diagnostics.current} trace={trace} />
       : <div className="space-y-2 text-xs text-amber-200">
           <button type="button" disabled aria-describedby="control-denied-reason"
             className="rounded border border-slate-700 px-3 py-2 opacity-40">申请控制权</button>
           <p id="control-denied-reason">{controlDenied ? '无此车辆的驾驶权限'
             : observeOnly ? '当前角色无驾驶权限' : '源视频新鲜度尚未验证，仅可监看'}</p>
         </div>} />
+    <section aria-label="链路追踪" className="flex flex-wrap items-center gap-3 text-xs text-slate-200">
+      <button type="button" className="rounded border px-3 py-2 disabled:opacity-40"
+        disabled={!cameras.connected || trace.active || trace.busy || Boolean(trace.status && !trace.file)}
+        onClick={() => void trace.start(cameras.viewingSession)}>开始追踪</button>
+      <button type="button" className="rounded border px-3 py-2 disabled:opacity-40"
+        disabled={!trace.status || !!trace.status.stop_ms || trace.busy}
+        onClick={() => void trace.stop()}>停止追踪</button>
+      <button type="button" className="rounded border px-3 py-2 disabled:opacity-40"
+        disabled={!trace.status?.stop_ms || trace.busy}
+        onClick={async () => { if (!trace.file) await trace.collect(); trace.download() }}>下载追踪</button>
+      {trace.status && <span role="status">{trace.status.stop_reason ? stopReasons[trace.status.stop_reason] ?? trace.status.stop_reason : '录制中'} · {Object.entries(trace.status.coverage).map(([name, c]) =>
+        name + (c.last_seen_ms && (trace.status!.stop_ms || trace.status!.gateway_ms) - c.last_seen_ms < 8000 ? ' 已就绪' : ' 缺少覆盖') + (c.drops ? ' 丢弃 ' + c.drops : '')).join(' · ')}</span>}
+      {trace.error && <span role="alert">{trace.error}</span>}
+    </section>
   </div>
 }
 
@@ -131,7 +158,7 @@ export function AuthorizedVehicleContent({ section, selected = '', onSelect, onM
       ? <AuthorizedMonitorDetail key={`${auth.organizationId}:${selected}`} entry={vehicles.entries.find(entry => entry.vehicle_id === selected)!}
         bearer={auth.accessToken} onBack={close} onDrive={() => onDrive?.(selected)} onAlerts={() => onAlerts(selected)} />
       : selectedAuthorized && section === 'drive' && auth.accessToken && (row ?? retainedRow.current)
-      ? <LiveWorkbench key={`${auth.organizationId}:${selected}`} vehicleId={selected} bearer={auth.accessToken} onBusyChange={auth.setControlBusy}
+      ? <LiveWorkbench key={JSON.stringify([auth.organizationId, auth.operator?.Name, selected])} vehicleId={selected} bearer={auth.accessToken} onBusyChange={auth.setControlBusy}
         onClose={close} observeOnly={observeOnly} row={(row ?? retainedRow.current)!} onMonitor={() => onMonitor(selected)}
         controlDenied={section === 'drive' && organization?.role === 'remote_operator' && !controlGranted} />
       : <section className="space-y-3">
