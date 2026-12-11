@@ -37,7 +37,7 @@ function CameraSlot({ name, label, track, live, failure, requireFrameCallback, o
       onFrameRef.current?.(name, value, track)
     }, {
       requireFrameCallback,
-      maxResidenceMs: requireFrameCallback ? 1000 : undefined,
+      maxResidenceMs: requireFrameCallback ? 2000 : undefined,
       onPresented: (count, metadata) => presentedRef.current?.(name, track, count, metadata),
       onFrame: rtpTimestamp => {
         if (video.current) sampleRef.current?.(name, track, video.current, rtpTimestamp)
