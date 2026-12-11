@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { captureDeadline, decodeCaptureStamp, readGeneratedFrame, type BenchClock } from '../lib/bench-camera'
+import { MAX_CAPTURE_AGE_MS, captureDeadline, decodeCaptureStamp, readGeneratedFrame, type BenchClock } from '../lib/bench-camera'
 import { organizationHeaders, requestOrganization } from '../lib/organization-context'
 import { teleopConfig } from '../lib/teleop-config'
 import type { CameraFeedTrack } from '../lib/camera-feed'
@@ -47,7 +47,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     return !document.hidden && connected && names.every(name => {
       const track = tracks[name]
       const sample = track && samples.current.get(track)
-      return sample && frames[name] === track && sample.until > now && now - sample.since >= 1000
+      return sample && frames[name] === track && sample.until > now && now - sample.since >= 2000
     })
   }, [])
   useEffect(() => {
@@ -128,7 +128,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
       invalidate(track)
       return
     }
-    windows.current.get(name)?.age(1000 - (until - now) * 1.001)
+    windows.current.get(name)?.age(MAX_CAPTURE_AGE_MS - (until - now) * 1.001)
     samples.current.set(track, {until, stamp, since: previous && previous.until > now ? previous.since : now})
   }, [diagnostics, invalidate])
   return {eligible, ready, requestBlocker, receiverReady, sample, present, check, invalidate}

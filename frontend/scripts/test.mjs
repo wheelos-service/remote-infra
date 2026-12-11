@@ -3456,8 +3456,10 @@ test('generated-camera bench rejects corrupted, stale, wrong-camera and previous
   assert.equal(generatedFrameStamp(pixels, 2, 12345), undefined)
   const clock = {epoch: 12345, started: 0, received: 50, elapsed_ms: 3000}
   const deadline = captureDeadline(clock, 3200, 250)
-  assert.ok(deadline > 1190 && deadline < 1200)
-  for (const gap of [1574, 1850, 2610, 13329, 14653, 16120])
+  assert.ok(deadline > 2190 && deadline < 2200)
+  for (const gap of [1574, 1850])
+    assert.ok(captureDeadline(clock, 3200, 250 + gap) > 250 + gap)
+  for (const gap of [2610, 13329, 14653, 16120])
     assert.equal(captureDeadline(clock, 3200, 250 + gap), 0)
   assert.equal(captureDeadline(clock, 5000, 250), 0)
   assert.equal(captureDeadline(clock, 19000, 16000), 0)
@@ -3472,10 +3474,10 @@ test('H.264 capture stamp is camera and epoch bound, and a displayed frame expir
   assert.equal(decodeCaptureStamp(bytes, 2, 12346), undefined)
   assert.equal(decodeCaptureStamp(bytes.subarray(1), 2, 12345), undefined)
   const clock = { epoch: 12345, elapsed_ms: 3200, started: 100, received: 110 }
-  for (const age of [180, 200]) {
+  for (const age of [180, 200, 1500, 1996]) {
     const now = clock.started + age
     const expiry = captureDeadline(clock, stamp, now)
-    assert.ok(expiry > now && expiry < now + 1000 - age)
+    assert.ok(expiry > now && expiry < now + 2000 - age)
     assert.equal(captureDeadline(clock, stamp, Math.ceil(expiry)), 0)
   }
   bytes[6] ^= 1
