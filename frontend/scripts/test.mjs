@@ -3744,8 +3744,10 @@ test('generated-camera bench rejects corrupted, stale, wrong-camera and previous
   assert.equal(generatedFrameStamp(pixels, 2, 12345), undefined)
   const clock = {epoch: 12345, started: 0, received: 50, elapsed_ms: 3000}
   const deadline = captureDeadline(clock, 3200, 250)
-  assert.ok(deadline > 1190 && deadline < 1200)
-  for (const gap of [1574, 1850, 2610, 13329, 14653, 16120])
+  assert.ok(deadline > 2190 && deadline < 2200)
+  for (const gap of [1574, 1850])
+    assert.ok(captureDeadline(clock, 3200, 250 + gap) > 250 + gap)
+  for (const gap of [2610, 13329, 14653, 16120])
     assert.equal(captureDeadline(clock, 3200, 250 + gap), 0)
   assert.equal(captureDeadline(clock, 5000, 250), 0)
   assert.equal(captureDeadline(clock, 19000, 16000), 0)
@@ -3755,9 +3757,11 @@ test('camera latency and expiry use the same calibrated capture clock, including
   const { captureAgeMs, captureDeadline, MAX_CAPTURE_AGE_MS } = await loadBundle('bench-camera')
   const clock = { epoch: 1, elapsed_ms: 10000, started: 100, received: 120 }
   assert.equal(captureAgeMs(clock, 9900, 1100), 1103)
-  assert.equal(MAX_CAPTURE_AGE_MS, 1000)
-  assert.equal(captureDeadline(clock, 9900, 1100), 0, 'a late frame is for display only')
-  const until = captureDeadline(clock, 9900, 600)
+  assert.equal(MAX_CAPTURE_AGE_MS, 2000)
+  assert.ok(captureDeadline(clock, 9004, 1100) > 1100, 'an age bound of 1999 ms is fresh')
+  assert.equal(captureAgeMs(clock, 9003, 1100), 2000)
+  assert.equal(captureDeadline(clock, 9003, 1100), 0, 'an age bound of 2000 ms is for display only')
+  const until = captureDeadline(clock, 9900, 1100)
   assert.ok(captureAgeMs(clock, 9900, until - 0.1) < MAX_CAPTURE_AGE_MS)
   assert.ok(captureAgeMs(clock, 9900, until + 0.1) >= MAX_CAPTURE_AGE_MS)
   assert.equal(captureDeadline(clock, 9900, until + 0.1), 0)
@@ -3776,10 +3780,10 @@ test('H.264 capture stamp is camera and epoch bound, and a displayed frame expir
   assert.equal(decodeCaptureStamp(bytes, 2, 12346), undefined)
   assert.equal(decodeCaptureStamp(bytes.subarray(1), 2, 12345), undefined)
   const clock = { epoch: 12345, elapsed_ms: 3200, started: 100, received: 110 }
-  for (const age of [180, 200]) {
+  for (const age of [180, 200, 1500, 1996]) {
     const now = clock.started + age
     const expiry = captureDeadline(clock, stamp, now)
-    assert.ok(expiry > now && expiry < now + 1000 - age)
+    assert.ok(expiry > now && expiry < now + 2000 - age)
     assert.equal(captureDeadline(clock, stamp, Math.ceil(expiry)), 0)
   }
   bytes[6] ^= 1

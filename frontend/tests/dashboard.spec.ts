@@ -810,9 +810,10 @@ async function openDrivingCameras(page: Page) {
           let rtpTimestamp = 0
           video.requestVideoFrameCallback = callback => { present = callback; return 1 }
           video.addEventListener('test-frame', event => {
-            const hex = (event as CustomEvent<string>).detail
-            userData = Uint8Array.from(hex.match(/../g)!, byte => parseInt(byte, 16))
-            present(performance.now(), { rtpTimestamp: ++rtpTimestamp } as VideoFrameCallbackMetadata)
+            const { bytes, residenceMs } = (event as CustomEvent<{ bytes: string; residenceMs: number }>).detail
+            userData = Uint8Array.from(bytes.match(/../g)!, byte => parseInt(byte, 16))
+            const now = performance.now()
+            present(now, { rtpTimestamp: ++rtpTimestamp, receiveTime: now - residenceMs } as VideoFrameCallbackMetadata)
           })
           video.dataset.attached = 'true'
         },
@@ -824,14 +825,25 @@ async function openDrivingCameras(page: Page) {
     }
   })
   await expect(page.locator('video[data-attached]')).toHaveCount(3)
-  const frame = (name: string, bytes: string) => page.locator(`[data-camera="${name}"] video`).evaluate(
-    (video, detail) => video.dispatchEvent(new CustomEvent('test-frame', { detail })), bytes)
+  const frame = (name: string, bytes: string, residenceMs = 0) => page.locator(`[data-camera="${name}"] video`).evaluate(
+    (video, detail) => video.dispatchEvent(new CustomEvent('test-frame', { detail })), { bytes, residenceMs })
   // Camera-bound capture stamps 9900, 9800 and 9700 ms in epoch 12345.
   await frame('left', 'b00000303900000026ac4e53')
   await frame('center', 'b10000303900000026489cbc')
   await frame('right', 'b20000303900000025e40c46')
   return { frame, overlay }
 }
+
+test('driving accepts 2000 ms of browser residence and rejects 2001 ms', async ({ page }) => {
+  const { frame, overlay } = await openDrivingCameras(page)
+  const left = overlay.locator('[data-latency="left"] dd')
+  await frame('left', 'b00000303900000027101b35', 2000)
+  await page.clock.runFor(100)
+  await expect(left).toHaveText('102')
+  await frame('left', 'b00000303900000027101b35', 2001)
+  await page.clock.runFor(100)
+  await expect(left).toHaveText('—')
+})
 
 test('the driving overlay ages each verified camera independently and drops invalid evidence', async ({ page }) => {
   const { frame, overlay } = await openDrivingCameras(page)
@@ -881,7 +893,7 @@ test('control delay on camera two follows first feedback and pending ACKs withou
   await page.keyboard.press('Escape')
   const acquire = page.getByRole('button', { name: '申请控制权' })
   await expect(acquire).toBeDisabled()
-  // All three frames must stay fresh throughout 1.1.4's one-second readiness window.
+  // Keep all three tracks fresh for two continuous seconds.
   await page.clock.runFor(500)
   await frame('left', 'b00000303900000029046a8f')
   await frame('center', 'b100003039000000290405ca')
@@ -892,6 +904,14 @@ test('control delay on camera two follows first feedback and pending ACKs withou
   await frame('left', 'b0000030390000002af8114f')
   await frame('center', 'b1000030390000002af87e0a')
   await frame('right', 'b2000030390000002af8cfc5')
+  await expect(acquire).toBeDisabled()
+  await page.clock.runFor(500)
+  await frame('left', 'b0000030390000002cece95c')
+  await frame('center', 'b1000030390000002cec8619')
+  await frame('right', 'b2000030390000002cec37d6')
+  await page.clock.runFor(499)
+  await expect(acquire).toBeDisabled()
+  await page.clock.runFor(1)
   await expect(acquire).toBeEnabled()
   await acquire.click()
   await expect(page.locator('.control-dock')).toContainText('连接中')

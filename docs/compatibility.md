@@ -107,7 +107,8 @@ bound and CRC-16 in the top 16 rows. Physical cameras can carry their capture
 stamps in LiveKit frame metadata matched by RTP timestamp. The browser samples
 the same authenticated monotonic clock and accounts for the request interval.
 Clock estimates expire after 15 seconds and allow 1000
-ppm drift plus timer resolution. All three stamped feeds must stay fresh for
-one second before driving becomes available. A held image expires at its
+ppm drift plus timer resolution. The browser-local frame age limit is 2,000 ms.
+All three stamped feeds must have a source age below 2,000 ms for two continuous
+seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.
