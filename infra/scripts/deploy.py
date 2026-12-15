@@ -248,7 +248,7 @@ def prepare(state):
             "environment": {"POSTGRES_USER": "teleop", "POSTGRES_DB": "teleop",
                             "POSTGRES_PASSWORD": values["postgres"]},
             "volumes": ["postgres:/var/lib/postgresql/data"],
-            "healthcheck": {"test": ["CMD", "pg_isready", "-U", "teleop", "-d", "teleop"],
+            "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "teleop", "-d", "teleop"],
                             "interval": "2s", "timeout": "2s", "retries": 30},
         },
         "redis": {
@@ -427,6 +427,9 @@ def start(state, values):
         write(state / "configured", "Casdoor tenant initialized\n")
     configure_dashboard_session(state, values)
     if not (state / "bootstrapped").exists():
+        # Casdoor has its own database. The one-off --no-deps bootstrap must
+        # wait for PostgreSQL TCP, not the socket-only initdb server.
+        compose(state, "up", "-d", "--wait", "postgres")
         write(state / "bootstrap.json", {
             "org_id": values["org_id"], "org_name": "Fleet",
             "user_id": values["user_id"], "name": "Platform administrator",
