@@ -31,7 +31,7 @@ interface ViewingOptions {
   clientInstanceId: string
   createObserver(token: string, events: ObserverEvents): Observer
   onRecovering?(): void
-  onConnected(): void
+  onConnected(viewingSessionId: string): void
   onError(error: unknown): void
   onCleanupError(): void
 }
@@ -210,7 +210,7 @@ export class ViewingLifecycle {
       this.lastVideoProgress = performance.now()
       this.scheduleVideoTimeout()
     }
-    if (!wasConnected) this.options.onConnected()
+    if (!wasConnected) this.options.onConnected(this.lease!.viewing_session_id)
   }
 
   private scheduleVideoTimeout() {

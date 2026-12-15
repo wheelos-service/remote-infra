@@ -71,13 +71,15 @@ func defaultControlTimingPolicy() ControlTimingPolicy {
 	pauseMS := tickMS * pauseDropFactor
 	lockMS := pauseMS * lockFactor
 	return ControlTimingPolicy{
-		ControlTickMS:       tickMS,
-		WatchdogPauseMS:     pauseMS,
-		WatchdogLockMS:      lockMS,
-		RTCReconnectGraceMS: lockMS - pauseMS,
+		ControlTickMS:   tickMS,
+		WatchdogPauseMS: pauseMS,
+		WatchdogLockMS:  lockMS,
+		// These are terminal budgets. The client inhibits input at pauseMS
+		// and never restarts a deadline on reconnect or duplicate feedback.
+		RTCReconnectGraceMS: lockMS,
 		MediaPauseGraceMS:   mediaGraceMS,
-		ACKBudgetMS:         pauseMS * 2,
-		FeedbackTimeoutMS:   pauseMS*3 + tickMS*2,
+		ACKBudgetMS:         lockMS,
+		FeedbackTimeoutMS:   lockMS,
 		ContextTTLMS:        contextTTLMS,
 	}
 }

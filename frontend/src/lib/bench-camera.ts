@@ -2,6 +2,8 @@
 // Verify source identity, process epoch and CRC before reading the clock.
 export interface BenchClock { epoch: number; elapsed_ms: number; started: number; received: number }
 
+export const MAX_CAPTURE_AGE_MS = 2000
+
 export function generatedFrameStamp(pixels: Uint8ClampedArray, camera: number, epoch: number): number | undefined {
   if (pixels.length !== 96 * 4 || camera < 0 || camera > 2) return
   const bytes = new Uint8Array(12)
@@ -30,8 +32,8 @@ export function captureDeadline(clock: BenchClock, stamp: number, now: number): 
   const elapsed = now - clock.started
   // The Gateway sampled after request start. Include RTT, timer resolution and 1000 ppm drift.
   const age = clock.elapsed_ms + elapsed * 1.001 + 2 - stamp
-  if (!Number.isFinite(age) || age < 0 || age >= 1000) return 0
-  return Math.min(clock.started + 15000, now + (1000 - age) / 1.001)
+  if (!Number.isFinite(age) || age < 0 || age >= MAX_CAPTURE_AGE_MS) return 0
+  return Math.min(clock.started + 15000, now + (MAX_CAPTURE_AGE_MS - age) / 1.001)
 }
 
 export function readGeneratedFrame(video: HTMLVideoElement, context: CanvasRenderingContext2D,

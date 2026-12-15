@@ -72,8 +72,9 @@ accepts signed v2 packets, and reports native handback for the same revision.
 
 #### Handheld gears and service brake
 
-The browser enables handheld driving after the bound receiver returns reliable
-`READY` feedback with reason `awaiting_command_gear_v1`. Older receivers
+Handheld driving requires reliable `READY` feedback from the bound receiver
+with reason `awaiting_command_gear_v1`, a signed standby acknowledgment,
+confirmed REMOTE authority and a centered controller. Older receivers
 retain standby, takeover, release and emergency-stop controls. The Apollo
 source changes are in commit `88c06171a62510571acf41b40bf66eb99341ed85`
 on `teleop-V1` and cover Teleop, Guardian and Canbus together. This branch
@@ -81,6 +82,22 @@ reports `COMPLETE_AUTO_DRIVE` for both local automation and remote driving.
 The dashboard confirms takeover from fresh Guardian `REMOTE` and an engaged
 chassis mode in the same vehicle state report.
 [Native patch against Apollo 6de50aa262](../infra/apollo/handheld-gear.patch)
+
+#### Wheel101 Guardian recovery
+
+Wheel101 Apollo commit `fa4703ee1fa1e9ed8e25bd7dc647f36717938fd2`
+coordinates Teleop, Guardian and Canbus with the dashboard and Gateway.
+Use the matching components together. Older timing policies can end a session
+earlier, and older vehicle builds lack the distinction between local protection
+and a fresh operator command. The control packet stays at v2.
+
+RT acquires or releases the session. X requests takeover with 20% braking.
+RB uses signed standby neutral packets to request RESET. After takeover or a
+remote emergency stop the publisher maps neutral to START, so RB stays disabled.
+The dashboard requires fresh Guardian and chassis feedback for recovery.
+[Guardian reset conditions](guardian_bg.md) · [Interruption timing](remote-control-timestamps.md#network-loss-verification)
+
+#### Signed controller commands
 
 The four required signed v2 command values are `steering, throttle, brake,
 direction`. The Ed25519 signature covers the UTF-8 JSON array of version, type,
@@ -107,7 +124,8 @@ bound and CRC-16 in the top 16 rows. Physical cameras can carry their capture
 stamps in LiveKit frame metadata matched by RTP timestamp. The browser samples
 the same authenticated monotonic clock and accounts for the request interval.
 Clock estimates expire after 15 seconds and allow 1000
-ppm drift plus timer resolution. All three stamped feeds must stay fresh for
-one second before driving becomes available. A held image expires at its
+ppm drift plus timer resolution. The browser-local frame age limit is 2,000 ms.
+All three stamped feeds must have a source age below 2,000 ms for two continuous
+seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.

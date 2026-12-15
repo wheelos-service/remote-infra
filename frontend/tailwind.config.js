@@ -7,7 +7,19 @@ module.exports = {
       center: true,
     },
     extend: {
+      fontFamily: {
+        sans: ['Inter', '-apple-system', 'BlinkMacSystemFont', 'Segoe UI', 'PingFang SC', 'Microsoft YaHei', 'sans-serif'],
+        mono: ['SFMono-Regular', 'Consolas', 'Liberation Mono', 'monospace'],
+      },
       colors: {
+        slate: {
+          50: '#f7f9fb', 100: '#edf1f5', 200: '#dbe2e9', 300: '#c4cdd6', 400: '#a4b0bd',
+          500: '#94a2b0', 600: '#596875', 700: '#414e5b', 800: '#2d3741', 900: '#192028', 950: '#10151b',
+        },
+        sky: {
+          100: '#d5fff8', 200: '#9df5e8', 300: '#66ead8', 400: '#3cddc7', 500: '#1ac6af',
+          600: '#087c70', 700: '#25675f', 800: '#21554f', 900: '#1a4542', 950: '#123432',
+        },
         background: 'hsl(var(--background))',
         foreground: 'hsl(var(--foreground))',
         card: {
@@ -60,6 +72,8 @@ module.exports = {
         },
       },
       borderRadius: {
+        '2xl': 'var(--radius)',
+        xl: 'var(--radius)',
         lg: 'var(--radius)',
         md: 'calc(var(--radius) - 2px)',
         sm: 'calc(var(--radius) - 4px)',

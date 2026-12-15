@@ -1,6 +1,9 @@
+import type { DashboardTrace } from './dashboard-trace'
 import { z } from 'zod'
 import { CONTROL_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
 import { controlSafetyDecision } from './control-safety'
+import { GuardianRecovery, type ControlChassis, type GuardianStatus, type TimedSample } from './guardian-recovery'
+import { LIVE_SAMPLE_MAX_AGE_MS } from './vehicle-telemetry'
 import { organizationHeaders, requestOrganization } from './organization-context'
 import {
   base64, controlCommandSchema, controlFeedbackSchema, neutralCommand, signControl,
@@ -50,15 +53,13 @@ export interface ControlConnection {
 // rather than coupling safety deadlines to packet cadence or sequence count.
 const MAX_PENDING_COMMANDS = 64
 const MAX_TRACE_EVENTS = 128
-const CHASSIS_GEAR_MAX_AGE_MS = 500
 const chassisGears = new Map<string, Gear | 'P'>([
   ['GEAR_DRIVE', 'D'], ['GEAR_REVERSE', 'R'], ['GEAR_NEUTRAL', 'N'], ['GEAR_PARKING', 'P'],
 ])
 
-type TimedSample<T> = { age_ms?: number; source_timestamp_ms?: number; message?: T }
-
 type TraceEvent = 'input' | 'tick' | 'sign' | 'superseded' | 'dispatch' | 'published' |
-  'ack' | 'feedback' | 'renew' | 'fault' | 'disconnect_failed' | 'release_failed'
+  'ack' | 'feedback' | 'renew' | 'fault' | 'disconnect_failed' | 'release_failed' |
+  'input_paused' | 'receiver_recovered' | 'guardian_reset' | 'guardian_reset_timeout'
 type FaultCode = 'external_fault' | 'invalid_feedback' | 'receiver_changed' | 'unexpected_ack' |
   'vehicle_rejection' | 'stale_command' | 'media_lost' | 'authority_or_feedback_timeout' |
   'send_stalled' | 'ack_timeout' | 'pending_limit' | 'publication_failed' | 'renewal_failed'
@@ -88,13 +89,28 @@ export function steeringAlignedHold(steeringPct?: number): ControlCommand {
   return { steering, throttle: 0, brake: 20, direction: 0 }
 }
 
+function isNeutral(c: ControlCommand): boolean {
+  return c.steering === 0 && c.throttle === 0 && c.brake === 0 && c.direction === 0 && !c.gear_request
+}
+
+function isEmergency(c: ControlCommand): boolean {
+  return !c.service_brake && c.brake === 100 && c.throttle === 0 && c.steering === 0 && c.direction === 0
+}
+
+function confirmsSafeCommand(sent: ControlCommand, received: ControlCommand | null): boolean {
+  return Boolean(received && !sent.gear_request && !received.gear_request &&
+    sent.throttle === 0 && sent.direction === 0 && (isNeutral(sent) || sent.brake > 0) &&
+    received.steering === sent.steering && received.brake === sent.brake &&
+    received.throttle === 0 && received.direction === 0 && received.service_brake === sent.service_brake)
+}
+
 export class ControlSessionClient {
   state: ControllerState = 'idle'
   private gearCapability = false
   get supportsGearControl(): boolean { return this.gearCapability }
   requestedGear?: Gear
   private chassisGear?: Gear | 'P'
-  private gearExpiresAt = 0
+  private chassisExpiresAt = 0
   feedback?: ControlFeedback
   error = ''
   cleanupError = ''
@@ -107,7 +123,12 @@ export class ControlSessionClient {
   private lastFeedback = 0
   private connectedAt = 0
   private sequence = 0
-  private pendingCommands: { sequence: number; dispatchedAt: number }[] = []
+  private pendingCommands: { sequence: number; dispatchedAt: number; command: ControlCommand }[] = []
+  private progressAt?: number
+  private recoveryAfter?: number
+  private standbyAcknowledged = false
+  private guardian = new GuardianRecovery()
+  private requiresRemote = false
   private trace: ControlTimingEvent[] = []
   private readonly traceStarted = performance.now()
   private readonly traceWallStarted = Date.now()
@@ -115,17 +136,16 @@ export class ControlSessionClient {
   private connectionStarted = false
   private command: ControlCommand = { ...neutralCommand }
   private intentRevision = 0
+  private takeoverRevision = -1
   private publishedIntentRevision = 0
   private publishedIntentCommand?: ControlCommand
   private timer?: ReturnType<typeof setInterval>
-  private sending = false
-  private sendStarted = 0
+  private sending?: { started: number; emergency: boolean }
+  private sendImmediately = false
   private renewing = false
   private renewTimer?: ReturnType<typeof setTimeout>
   private renewalSeq = 0
   private clockOffsetMs = 0
-  private remoteExpiresAt = 0
-  private steeringPct?: number
   private mediaReady = true
   private rtcReconnecting = false
   private rtcReconnectDeadline = 0
@@ -142,6 +162,7 @@ export class ControlSessionClient {
     private readonly changed: () => void,
     private readonly request: typeof fetch = (input, init) => fetch(input, init),
     private readonly verifyVideo?: () => boolean,
+    private readonly dashboardTrace?: DashboardTrace,
   ) {}
 
   // Bounded, local diagnostics only. Never include credentials, signed bodies,
@@ -159,11 +180,13 @@ export class ControlSessionClient {
   }
 
   get neutralAcknowledged(): boolean {
-    return !this.verifyVideo || (this.feedback?.accepted_sequence ?? 0) > 0
+    return !this.verifyVideo || this.standbyAcknowledged
   }
 
+  get chassisValidUntilMs() { return this.chassisExpiresAt }
+
   get actualGear() {
-    return performance.now() < this.gearExpiresAt ? this.chassisGear : undefined
+    return performance.now() < this.chassisExpiresAt ? this.chassisGear : undefined
   }
 
   get propulsionDirection(): -1 | 0 | 1 {
@@ -189,13 +212,12 @@ export class ControlSessionClient {
   }
 
   updateChassisGear(chassis?: TimedSample<{ gear_location?: string }>, publishedAt?: number): void {
-    this.gearExpiresAt = performance.now() + CHASSIS_GEAR_MAX_AGE_MS - this.sampleAge(chassis, publishedAt)
+    this.chassisExpiresAt = performance.now() + LIVE_SAMPLE_MAX_AGE_MS - this.sampleAge(chassis, publishedAt)
     this.chassisGear = chassisGears.get(chassis?.message?.gear_location ?? '')
   }
 
   get isEmergencyStop(): boolean {
-    return !this.command.service_brake && this.command.brake === 100 && this.command.throttle === 0 &&
-      this.command.steering === 0 && this.command.direction === 0
+    return isEmergency(this.command)
   }
 
   private calibrateClock(serverTimeMs: number | undefined, started: number, finished: number): void {
@@ -272,8 +294,7 @@ export class ControlSessionClient {
   async acquire(): Promise<void> {
     if (this.state !== 'idle') throw new Error('Controller is already in use')
     if (!this.mediaReady || this.verifyVideo && !this.verifyVideo()) throw new Error('Three camera feeds are not ready')
-    this.remoteExpiresAt = 0
-    this.steeringPct = undefined
+    this.guardian = new GuardianRecovery()
     this.acquiring = true
     this.error = ''
     this.state = 'acquiring'
@@ -310,6 +331,7 @@ export class ControlSessionClient {
           data.session.sender_identity !== `control-${data.session.session_id}` || !data.token) {
         throw new Error('Control session binding mismatch')
       }
+      this.dashboardTrace?.bind(data.session.session_id, this.instanceId)
       this.leaseDeadline = started + data.renew_after_ms * 2
       this.renewAt = started + data.renew_after_ms
       if (!this.canContinue()) return
@@ -371,6 +393,7 @@ export class ControlSessionClient {
       return
     }
     if (data.session_id !== this.session.session_id || data.vehicle_id !== this.vehicleId) return
+    if (this.dashboardTrace?.active) this.dashboardTrace.control({stage: 'feedback.received', session_id: data.session_id, revision: data.revision, receiver_instance_id: data.receiver_instance_id, accepted_sequence: data.accepted_sequence, status: data.status, reason: data.last_rejection || data.reason})
     if (this.session.receiver_instance_id ? data.receiver_instance_id !== this.session.receiver_instance_id || data.simulation === true :
         data.simulation === undefined) {
       this.fail('Incompatible vehicle feedback', 'invalid_feedback')
@@ -389,21 +412,63 @@ export class ControlSessionClient {
     }
     // Check before consuming the ACK: a delayed callback must not revive a
     // command whose progress deadline elapsed before the interval callback ran.
-    if (!this.checkDeadlines(performance.now())) return
+    const now = performance.now()
+    if (!this.checkDeadlines(now)) return
     if (acknowledged) {
       this.record('ack', acknowledged.sequence, performance.now() - acknowledged.dispatchedAt)
       this.pendingCommands = this.pendingCommands.filter(command => command.sequence > data.accepted_sequence)
     }
     if (data.status === 'READY' && data.reason === 'awaiting_command_gear_v1') this.gearCapability = true
+    if (this.dashboardTrace?.active) this.dashboardTrace.control({stage: 'feedback.processed', session_id: data.session_id, revision: data.revision, receiver_instance_id: data.receiver_instance_id, accepted_sequence: data.accepted_sequence, status: data.status, reason: data.last_rejection || data.reason})
     this.feedback = data
-    this.lastFeedback = performance.now()
+    this.lastFeedback = now
     this.record('feedback', data.accepted_sequence)
-    if (data.status === 'LOCKED' || data.last_rejection) {
+    const paused = data.status === 'PAUSED'
+    const neutralRequired = paused && data.last_rejection === 'recovery_requires_neutral'
+    if (data.status === 'LOCKED' || data.status === 'DISABLED' || (data.last_rejection && !neutralRequired)) {
       const reason = data.last_rejection || data.reason
       this.fail(reason, reason === 'stale_command' ? 'stale_command' : 'vehicle_rejection')
-    } else if (data.status === 'READY' || data.status === 'ACCEPTED' || data.status === 'APPLIED' || data.status === 'PAUSED') {
-      this.state = 'ready'
+      return
     }
+    this.state = 'ready'
+    if (paused || data.reason === 'cyber_write_failed' || data.reason === 'cyber_not_published') {
+      this.pauseInput(now)
+    } else if (acknowledged && (data.status === 'ACCEPTED' || data.status === 'APPLIED')) {
+      const freshSafe = now - acknowledged.dispatchedAt < this.timing.pauseMs &&
+        confirmsSafeCommand(acknowledged.command, data.command)
+      if (freshSafe && isNeutral(acknowledged.command)) {
+        this.standbyAcknowledged = true
+        this.guardian.acknowledgeNeutral(acknowledged.sequence, acknowledged.dispatchedAt)
+      }
+      if (this.recoveryAfter !== undefined && !this.rtcReconnecting &&
+          acknowledged.sequence > this.recoveryAfter && freshSafe) {
+        this.recoveryAfter = undefined
+        this.requiresRemote = !isNeutral(this.command) && !this.isEmergencyStop
+        this.discardStaleMotion()
+        this.record('receiver_recovered', acknowledged.sequence)
+      }
+      if (!this.inputSuspended) this.progressAt = acknowledged.dispatchedAt
+    }
+    this.changed()
+  }
+
+  get inputSuspended(): boolean { return this.recoveryAfter !== undefined || this.rtcReconnecting }
+
+  private pauseInput(now: number): void {
+    if (this.recoveryAfter !== undefined || this.state !== 'ready') return
+    // Any signatures already being computed and ACKs already in flight belong
+    // to the old intent. Keep the ACK ledger, but never re-use that intent.
+    this.recoveryAfter = this.sequence
+    this.progressAt ??= this.sending?.started ?? now
+    this.requiresRemote = false
+    if (!this.isEmergencyStop) {
+      this.command = this.neutralAcknowledged && this.remoteControlActive && this.supportsGearControl
+        ? { ...steeringAlignedHold(this.guardian.steering), brake: 25, service_brake: true }
+        : { ...neutralCommand }
+      this.intentRevision++
+    }
+    this.guardian.requireNewObservation(now)
+    this.record('input_paused')
     this.changed()
   }
 
@@ -414,59 +479,97 @@ export class ControlSessionClient {
       if (!this.rtcReconnecting) {
         this.rtcReconnecting = true
         this.rtcReconnectDeadline = now + this.timing.rtcReconnectGraceMs
+        this.pauseInput(now)
       }
       return
     }
     if (!this.rtcReconnecting || !this.checkDeadlines(now)) return
     this.rtcReconnecting = false
     this.rtcReconnectDeadline = 0
-    for (const pending of this.pendingCommands) pending.dispatchedAt = now
-    this.lastFeedback = now
-    if (this.state === 'ready' && !this.isEmergencyStop) {
-      this.command = { ...neutralCommand }
-      this.intentRevision++
-      this.record('input')
-    }
+    // Reconnected is a transport event. Only fresh, matching feedback proves
+    // progress, so neither ACK nor feedback deadlines are rebased here.
+    this.changed()
+    if (this.isEmergencyStop) void this.tick()
   }
 
   private videoHoldRevision = -1
 
-  updateArbitration(status: TimedSample<{ state?: string; safety_override?: string }> | undefined,
-      chassis: TimedSample<{ driving_mode?: string; steering_percentage?: number }> | undefined,
+  updateArbitration(status: TimedSample<GuardianStatus> | undefined,
+      chassis: TimedSample<ControlChassis> | undefined,
       publishedAt?: number, sourcesOmitted = false): void {
-    this.steeringPct = chassis?.message?.steering_percentage
-    const mode = chassis?.message?.driving_mode
-    // teleop-V1 uses the same drive-by-wire mode for Guardian AUTO and REMOTE.
-    const dbwActive = mode === 'COMPLETE_AUTO_DRIVE' || mode === 'COMPLETE_REMOTE_DRIVE'
-    const chassisAge = this.sampleAge(chassis, publishedAt)
-    const limit = this.timing.feedbackTimeoutMs
-    if (!dbwActive || chassisAge >= limit) {
-      this.remoteExpiresAt = 0
-      return
-    }
-    if (sourcesOmitted && !status) return // A compact packet cannot renew the last confirmation.
-    const override = status?.message?.safety_override
-    if (status?.message?.state !== 'REMOTE' || (override && override !== 'SAFETY_OVERRIDE_NONE')) {
-      this.remoteExpiresAt = 0
-      return
-    }
-    const age = Math.max(chassisAge, this.sampleAge(status, publishedAt))
-    this.remoteExpiresAt = performance.now() + limit - age
+    this.guardian.observe(status, this.sampleAge(status, publishedAt),
+      chassis, this.sampleAge(chassis, publishedAt), sourcesOmitted)
+    if (this.guardian.paused) this.pauseInput(performance.now())
+    this.discardStaleMotion()
   }
 
   get remoteControlActive(): boolean {
-    return performance.now() < this.remoteExpiresAt
+    return this.guardian.remote
   }
 
   get handheldReady(): boolean {
-    return this.state === 'ready' && this.mediaReady && this.neutralAcknowledged && this.remoteControlActive &&
-      !this.rtcReconnecting && !this.closing && !this.isEmergencyStop
+    return this.actionsReady && this.remoteControlActive
+  }
+
+  private get actionsReady(): boolean {
+    const now = performance.now()
+    return this.state === 'ready' && this.mediaReady && !this.closing && this.neutralAcknowledged &&
+      !this.inputSuspended && !this.isEmergencyStop && !this.guardian.pending &&
+      now < this.leaseDeadline && now - this.lastFeedback < this.timing.pauseMs &&
+      (this.progressAt === undefined || now - this.progressAt < this.timing.pauseMs) &&
+      (!this.verifyVideo || this.verifyVideo())
+  }
+
+  get canRequestTakeover(): boolean { return this.actionsReady && this.guardian.takeoverAvailable }
+  get canResetGuardian(): boolean {
+    return this.actionsReady && this.standbyAcknowledged && this.guardian.resetAvailable
+  }
+  get recoveryMessage(): string {
+    if (this.isEmergencyStop) return '已请求急停。Wheel101 接管后的中立指令为 START，无法通过 RB 解除急停，请现场处理'
+    if (this.inputSuspended || this.guardian.paused) return '控制链路中断，输入已暂停，等待车端确认恢复'
+    if (!this.standbyAcknowledged && this.guardian.resetAvailable) return '等待车端确认中立指令'
+    return this.guardian.message
+  }
+
+  requestTakeover(): ControlCommand | undefined {
+    if (!this.canRequestTakeover) return
+    const command = steeringAlignedHold(this.guardian.steering)
+    this.setCommand(command)
+    this.takeoverRevision = this.intentRevision
+    this.sendNow()
+    return command
+  }
+
+  requestGuardianReset(): boolean {
+    if (!this.canResetGuardian) return false
+    this.guardian.beginReset(this.sequence)
+    this.command = { ...neutralCommand }
+    this.intentRevision++
+    this.record('guardian_reset')
+    this.changed()
+    this.sendNow()
+    return true
+  }
+
+  private sendNow(): void {
+    if (this.sending) this.sendImmediately = true
+    else void this.tick()
+  }
+
+  private discardStaleMotion(): void {
+    if (!this.requiresRemote || this.remoteControlActive || this.isEmergencyStop) return
+    this.requiresRemote = false
+    this.command = { ...neutralCommand }
+    this.intentRevision++
+    this.changed()
   }
 
   selectVideoPauseCommand() {
     if (this.isEmergencyStop) return { outcome: 'emergency_stop', command: { ...this.command } } as const
+    if (this.inputSuspended) return { outcome: 'control_paused', command: { ...this.command } } as const
     if (this.neutralAcknowledged && this.remoteControlActive) {
-      const command = steeringAlignedHold(this.steeringPct)
+      const command = steeringAlignedHold(this.guardian.steering)
+      if (this.supportsGearControl) command.service_brake = true
       this.setCommand(command)
       this.videoHoldRevision = this.intentRevision
       return { outcome: 'remote_brake_20', command } as const
@@ -477,13 +580,16 @@ export class ControlSessionClient {
 
   setCommand(command: ControlCommand): void {
     if (this.state !== 'ready' || !this.mediaReady) throw new Error('Vehicle control is not ready')
-    this.videoHoldRevision = -1
     const next = controlCommandSchema.parse(command)
+    if (!isEmergency(next) && (this.isEmergencyStop || this.inputSuspended || this.guardian.pending)) return
+    this.videoHoldRevision = -1
     if ((next.gear_request || next.service_brake) && !this.supportsGearControl) throw new Error('车端未开放手柄挡位与行车制动')
     const neutral = !next.gear_request && !next.service_brake && next.steering === 0 && next.throttle === 0 && next.direction === 0
     if (!this.neutralAcknowledged && !(neutral && (next.brake === 0 || next.brake === 100))) {
       throw new Error('Waiting for signed standby acknowledgement')
     }
+    if (!isNeutral(next)) this.guardian.leaveStandby()
+    this.requiresRemote = this.remoteControlActive && !isNeutral(next) && !isEmergency(next)
     if (next.gear_request) this.requestedGear = next.gear_request
     if (next.gear_request === this.command.gear_request && next.service_brake === this.command.service_brake &&
         next.steering === this.command.steering && next.throttle === this.command.throttle &&
@@ -538,27 +644,30 @@ export class ControlSessionClient {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')
       return false
     }
-    if (this.rtcReconnecting) {
-      if (now >= this.rtcReconnectDeadline) {
-        this.fail('Control RTC reconnection timed out', 'authority_or_feedback_timeout')
-        return false
-      }
-      return true
+    if (this.rtcReconnecting && now >= this.rtcReconnectDeadline) {
+      this.fail('Control RTC reconnection timed out', 'authority_or_feedback_timeout')
+      return false
     }
     if (this.feedback
-      ? now - this.lastFeedback > this.timing.feedbackTimeoutMs
-      : now - this.connectedAt > CONTROL_TIMING.initialFeedbackTimeoutMs) {
+      ? now - this.lastFeedback >= this.timing.feedbackTimeoutMs
+      : now - this.connectedAt >= CONTROL_TIMING.initialFeedbackTimeoutMs) {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')
       return false
     }
-    if (this.sending && now - this.sendStarted >= CONTROL_TIMING.sendBudgetMs) {
+    const sendAge = this.sending ? now - this.sending.started : 0
+    if (sendAge >= this.timing.lockMs) {
       this.fail('Control signing or publication stalled', 'send_stalled')
       return false
     }
-    const oldest = this.pendingCommands[0]
-    if (oldest && now - oldest.dispatchedAt >= this.timing.ackBudgetMs) {
+    // Use the dispatch time of the last acknowledged command. Repeated status
+    // packets, including PAUSED, cannot move either deadline forward.
+    const progressAge = this.progressAt === undefined ? 0 : now - this.progressAt
+    if (progressAge >= this.timing.ackBudgetMs) {
       this.fail('Control acknowledgement progress timed out', 'ack_timeout')
       return false
+    }
+    if (Math.max(sendAge, progressAge, this.feedback ? now - this.lastFeedback : 0) >= this.timing.pauseMs) {
+      this.pauseInput(now)
     }
     return true
   }
@@ -569,13 +678,22 @@ export class ControlSessionClient {
     this.record('tick', this.sequence, this.lastTick === undefined ? undefined : now - this.lastTick)
     this.lastTick = now
     if (!this.checkDeadlines(now)) return
+    if (this.guardian.expire()) {
+      this.record('guardian_reset_timeout')
+      this.changed()
+    }
+    this.discardStaleMotion()
     if (!this.renewing && now >= this.renewAt) {
       this.renewing = true
       void this.renew(0, ++this.renewalSeq)
     }
-    if (this.rtcReconnecting || this.sending || this.state !== 'ready' || !this.feedback || !this.key) return
-    this.sending = true
-    this.sendStarted = now
+    if (this.rtcReconnecting || this.state !== 'ready' || !this.feedback || !this.key) return
+    // B can supersede a stalled signature or publish. The receiver's sequence
+    // fence also protects against an older packet arriving after the stop.
+    if (this.sending && (!this.isEmergencyStop || this.sending.emergency)) return
+    const flight = { started: now, emergency: this.isEmergencyStop }
+    this.sending = flight
+    this.sendImmediately = false
     const intentRevision = this.intentRevision
     const signedCommand = { ...this.command }
     if (this.propulsionBlocked(signedCommand)) {
@@ -583,7 +701,9 @@ export class ControlSessionClient {
       signedCommand.direction = 0
     }
     const sequence = ++this.sequence
+    let dispatched = false
     try {
+      if (this.dashboardTrace?.active) this.dashboardTrace.control({stage: 'command.created', session_id: this.session.session_id, revision: this.feedback.revision, receiver_instance_id: this.feedback.receiver_instance_id, sequence})
       const body = await signControl(this.key, {
         version: 2, type: 'control', vehicle_id: this.vehicleId,
         session_id: this.session.session_id, client_instance_id: this.instanceId,
@@ -591,15 +711,28 @@ export class ControlSessionClient {
         sequence, timestamp_ms: Math.max(1, Math.round(Date.now() + this.clockOffsetMs)), command: signedCommand,
       })
       this.record('sign', sequence, performance.now() - now)
-      if (!this.canContinue() || this.state !== 'ready' || !this.checkDeadlines(performance.now()) || this.rtcReconnecting) return
-      if (intentRevision !== this.intentRevision || this.propulsionBlocked(signedCommand)) {
+      if (this.sending !== flight || !this.canContinue() || this.state !== 'ready' ||
+          !this.checkDeadlines(performance.now()) || this.rtcReconnecting) return
+      this.discardStaleMotion()
+      // Recheck the takeover gate after signing. The chassis or Guardian
+      // may have changed since the operator pressed X.
+      if (intentRevision === this.takeoverRevision && intentRevision === this.intentRevision &&
+          !this.canRequestTakeover) {
+        this.command = { ...neutralCommand }
+        this.intentRevision++
+      }
+      if (intentRevision !== this.intentRevision || this.propulsionBlocked(signedCommand) ||
+          performance.now() - now >= this.timing.pauseMs) {
         this.record('superseded', sequence)
         return
       }
-      if (this.verifyVideo && !this.verifyVideo() && intentRevision !== this.videoHoldRevision && !this.isEmergencyStop &&
-          (signedCommand.throttle !== 0 || signedCommand.direction !== 0 || signedCommand.steering !== 0 || signedCommand.brake !== 0)) {
-        // An expired frame cannot authorize a pending signature. The edge watchdog takes over.
-        this.fail('Generated camera freshness expired', 'media_lost')
+      if (this.verifyVideo && !this.verifyVideo() && intentRevision !== this.videoHoldRevision &&
+          !this.inputSuspended && !this.isEmergencyStop && !isNeutral(signedCommand)) {
+        // A frame can expire before the video effect disarms the input.
+        // Supersede the signature immediately and retain the video grace.
+        this.selectVideoPauseCommand()
+        this.record('superseded', sequence)
+        this.changed()
         return
       }
       if (this.pendingCommands.length >= MAX_PENDING_COMMANDS) {
@@ -612,25 +745,40 @@ export class ControlSessionClient {
       if (signedCommand.gear_request) {
         this.command = { ...neutralCommand }
         this.intentRevision++
+      } else if (intentRevision === this.takeoverRevision) {
+        // Only the press is a takeover. Subsequent 50 ms heartbeats may hold
+        // the brake in REMOTE, but cannot repeat a denied or lost request.
+        this.command = this.supportsGearControl
+          ? { ...signedCommand, service_brake: true }
+          : { ...neutralCommand }
+        this.intentRevision++
       }
-      this.pendingCommands.push({ sequence, dispatchedAt })
+      this.pendingCommands.push({ sequence, dispatchedAt, command: signedCommand })
+      this.progressAt ??= dispatchedAt
+      dispatched = true
       this.record('dispatch', sequence, dispatchedAt - now)
+      if (this.dashboardTrace?.active) this.dashboardTrace.control({stage: 'command.dispatched', session_id: this.session.session_id, revision: this.feedback.revision, receiver_instance_id: this.feedback.receiver_instance_id, sequence})
       await this.connection.publish(new TextEncoder().encode(body))
+      if (this.sending !== flight || !this.canContinue()) return
       this.publishedIntentRevision = intentRevision
       this.publishedIntentCommand = signedCommand
       this.record('published', sequence, performance.now() - dispatchedAt)
-      if (this.canContinue()) this.checkDeadlines(performance.now())
+      this.checkDeadlines(performance.now())
     } catch {
-      this.fail('Control publication failed', 'publication_failed')
+      if (this.sending !== flight || !this.canContinue()) return
+      if (!dispatched) this.fail('Control signing failed', 'publication_failed')
+      else if (this.checkDeadlines(performance.now())) this.pauseInput(performance.now())
     } finally {
-      this.sending = false
+      if (this.sending === flight) {
+        this.sending = undefined
+        if (this.sendImmediately && this.canContinue()) void this.tick()
+      }
     }
   }
 
   async neutralizeAndPublish(timeoutMs = CONTROL_TIMING.neutralizeBudgetMs): Promise<void> {
     if (!isControlReady(this.state, this.mediaReady)) return
-    const emergency = this.isEmergencyStop
-    const safeCommand = emergency ? { ...this.command } : { ...neutralCommand }
+    const safeCommand = this.isEmergencyStop || this.inputSuspended ? { ...this.command } : { ...neutralCommand }
     this.setCommand(safeCommand)
     const targetRevision = this.intentRevision
     const deadline = performance.now() + timeoutMs
@@ -728,9 +876,10 @@ export class ControlSessionClient {
 
   private async handoverConfirmed(sessionID: string): Promise<boolean> {
     const status = z.object({
-      vehicle_id: z.string(), session_id: z.string(), state: z.string(),
+      vehicle_id: z.string(), session_id: z.string(), state: z.string(), revision: z.number().int().optional(),
       vehicle_handover_confirmed: z.boolean(),
     }).parse(await this.api(`/api/vehicles/${encodeURIComponent(this.vehicleId)}/control/handover`))
+    if (this.dashboardTrace?.active && status.vehicle_id === this.vehicleId && status.session_id === sessionID && status.revision !== undefined) this.dashboardTrace.control({stage: 'handover.observed', session_id: sessionID, revision: status.revision, status: status.state})
     return status.vehicle_id === this.vehicleId && status.session_id === sessionID &&
       status.state === 'CONFIRMED' && status.vehicle_handover_confirmed
   }
@@ -739,6 +888,7 @@ export class ControlSessionClient {
     if (this.state !== 'pending' || this.releaseTask || !this.session) return false
     if (!await this.handoverConfirmed(this.session.session_id) || this.releaseTask || this.state !== 'pending') return false
     this.state = 'closed'
+    this.dashboardTrace?.unbind(this.session.session_id)
     this.cleanupError = ''
     this.changed()
     return true
@@ -769,6 +919,7 @@ export class ControlSessionClient {
       while (performance.now() < until) {
         if (await this.handoverConfirmed(session.session_id)) {
           this.state = 'closed'
+          this.dashboardTrace?.unbind(session.session_id)
           this.cleanupError = disconnectCleanupError
           this.changed()
           return

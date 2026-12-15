@@ -64,7 +64,7 @@ try {
     throw new Error(`Timed out: ${expression}\n${await evaluate('document.body.innerText')}`)
   }
   const click = async (text) => {
-    await evaluate(`{ const b=[...document.querySelectorAll('button, aside nav div')].find(e=>e.getClientRects().length && e.textContent.trim()===${JSON.stringify(text)}); if(!b) throw Error('Missing button: '+${JSON.stringify(text)}); b.click(); }`)
+    await evaluate(`{ const b=[...document.querySelectorAll('button')].find(e=>e.getClientRects().length && e.textContent.trim()===${JSON.stringify(text)}); if(!b) throw Error('Missing button: '+${JSON.stringify(text)}); b.click(); }`)
     await wait(100)
   }
   const input = async (label, text) => {
@@ -72,7 +72,14 @@ try {
     await wait(100)
   }
   const press = async (selector) => {
-    await evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
+    const { x, y } = await evaluate(`(() => {
+      const node = document.querySelector(${JSON.stringify(selector)})
+      node.scrollIntoView({ block: 'nearest', inline: 'nearest' })
+      const rect = node.getBoundingClientRect()
+      return { x: rect.left + rect.width / 2, y: rect.top + rect.height / 2 }
+    })()`)
+    await send('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 })
+    await send('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 })
     await wait(100)
   }
   const screenshot = async (name) => {
@@ -86,8 +93,8 @@ try {
   await send('Page.enable')
   await send('Page.navigate', { url: base.href })
   await until(`document.querySelector('svg[aria-label="车辆位置地图"]') !== null`)
-  assert.equal(await evaluate(`document.querySelectorAll('aside nav > div').length`), 4)
-  assert.match(await evaluate('document.querySelector("aside").innerText'), /任务管理/)
+  assert.equal(await evaluate(`document.querySelectorAll('nav[aria-label="主导航"] > button').length`), 5)
+  assert.match(await evaluate(`document.querySelector('nav[aria-label="主导航"]').innerText`), /任务管理/)
   await click('任务管理')
   assert.match(await evaluate('document.body.innerText'), /任务列表/)
   assert.equal(await evaluate(`document.querySelector('#new-task-form').getClientRects().length`), 0)
@@ -115,7 +122,7 @@ try {
   assert.equal(await evaluate(`document.querySelector('[data-testid="vehicle-monitor-detail"] [data-testid="vehicle-timeline"]')`), null)
   await click('健康状态')
   assert.match(await evaluate('document.body.innerText'), /模拟底盘故障|模拟故障/)
-  await click('← 返回告警处置')
+  await click('返回告警处置')
   await press('[data-testid="vehicle-timeline"] + details > summary')
   await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 800, deviceScaleFactor: 1, mobile: false })
   await wait(200)
@@ -123,7 +130,7 @@ try {
   const expandedScroll = await evaluate(`document.querySelector('[data-testid="vehicle-timeline"]').parentElement.scrollTop`)
   assert.ok(expandedScroll > 0, 'Exercise an actual scrolling alert work area')
   await click('车辆详情')
-  await click('← 返回告警处置')
+  await click('返回告警处置')
   assert.equal(await evaluate(`document.querySelector('[data-testid="vehicle-timeline"]').parentElement.scrollTop`), expandedScroll)
   assert.equal(await evaluate(`document.querySelector('[data-testid="vehicle-timeline"] + details').open`), true)
   await send('Emulation.setDeviceMetricsOverride', { width: 1600, height: 1100, deviceScaleFactor: 1, mobile: false })
@@ -132,7 +139,7 @@ try {
   await evaluate(`{ const s=document.querySelector('[data-testid="vehicle-timeline"]'); s.parentElement.scrollTop=100; }`)
   const alertScroll = await evaluate(`document.querySelector('[data-testid="vehicle-timeline"]').parentElement.scrollTop`)
   await click('车辆详情')
-  await click('← 返回告警处置')
+  await click('返回告警处置')
   assert.equal(await evaluate(`document.querySelector('input[aria-label="搜索车辆或事件"]').value`), 'mock-3-battery-raised')
   assert.equal(await evaluate(`document.querySelector('[data-testid="vehicle-timeline"]').parentElement.scrollTop`), alertScroll)
   assert.equal(await evaluate(`document.querySelector('select[aria-label="告警车辆"]').value`), 'sim-004')
@@ -171,7 +178,11 @@ try {
   await click('全部')
   await send('Emulation.setDeviceMetricsOverride', { width: 900, height: 500, deviceScaleFactor: 1, mobile: false })
   await wait(200)
-  await evaluate(`document.querySelector('[data-testid="remote-driving-list"] section').scrollTop=180`)
+  // Keep the third row visible below the sticky header after scrolling one full row.
+  await evaluate(`{
+    const list = document.querySelector('[data-testid="remote-driving-list"] section')
+    list.scrollTop = list.querySelector('tbody tr').offsetHeight
+  }`)
   await wait(100)
   const listScroll = await evaluate(`document.querySelector('[data-testid="remote-driving-list"] section').scrollTop`)
   assert.ok(listScroll > 0)

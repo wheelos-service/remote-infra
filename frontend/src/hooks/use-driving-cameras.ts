@@ -1,9 +1,10 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { DisconnectReason, Room, RoomEvent, Track, type Participant, type RemoteParticipant, type RemoteTrackPublication, type RemoteVideoTrack, type TrackPublication } from 'livekit-client'
+import { DataPacket_Kind, DisconnectReason, Room, RoomEvent, Track, type Participant, type RemoteParticipant, type RemoteTrackPublication, type RemoteVideoTrack, type TrackPublication } from 'livekit-client'
 import { ViewingLifecycle } from '../lib/viewing-lifecycle'
 import { newViewingId, isVehicleVideoSender } from '../lib/viewing-api'
 import { teleopConfig } from '../lib/teleop-config'
 import { isSingleFront, trackCameraName } from '../lib/camera-view'
+import { decodeCameraState, type CameraState } from '../lib/camera-state'
 import type { CameraFeedTrack } from '../lib/camera-feed'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import type { FrontCamera } from '../pages/ThreeCameraView'
@@ -24,11 +25,13 @@ export function useDrivingCameras(
   const [tracks, setTracks] = useState<CameraTracks>({})
   const [failedCameras, setFailedCameras] = useState<CameraFailures>({})
   const [frames, setFrames] = useState<Partial<Record<FrontCamera, CameraFeedTrack>>>({})
+  const viewingSession = useRef('')
   const [connected, setConnected] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [signalRecovering, setSignalRecovering] = useState(false)
   const [error, setError] = useState('')
   const [playbackEpoch, setPlaybackEpoch] = useState<number>()
+  const [cameraState, setCameraState] = useState<CameraState>()
   const playbackRef = useRef<{
     onFrame: (camera: FrontCamera, live: boolean, track: CameraFeedTrack) => void
     onProgress: (camera: FrontCamera, track: CameraFeedTrack) => void
@@ -44,6 +47,11 @@ export function useDrivingCameras(
     let frameEpoch = 0
     let observerEpoch = 0
     let transportConnected = false
+    let lastState: CameraState | undefined
+    const clearState = () => {
+      lastState = undefined
+      setCameraState(undefined)
+    }
     let activeTracks: CameraTracks = {}
     let activeFailures: CameraFailures = {}
     let activeFrames: Partial<Record<FrontCamera, CameraFeedTrack>> = {}
@@ -94,6 +102,7 @@ export function useDrivingCameras(
       },
     }
     setPlaybackEpoch(undefined)
+    clearState()
     setConnected(false)
     setRecovering(false)
     setSignalRecovering(false)
@@ -101,6 +110,7 @@ export function useDrivingCameras(
     const failure = (cause: unknown) => {
       if (disposed) return
       transportConnected = false
+      clearState()
       updateTracks({})
       updateFailures({})
       updateFrames({})
@@ -114,6 +124,7 @@ export function useDrivingCameras(
       vehicleId, bearer, clientInstanceId: newViewingId(),
       createObserver: (token, events) => {
         if (++observerEpoch > 1 && !disposed) {
+          clearState()
           updateTracks({})
           updateFailures({})
           updateFrames({})
@@ -158,6 +169,18 @@ export function useDrivingCameras(
             for (const publication of participant.trackPublications.values()) subscribe(publication, participant)
           }
         }
+        observer.on(RoomEvent.DataReceived, (body, participant, kind, topic) => {
+          if (topic !== 'vehicle.state' || kind !== DataPacket_Kind.RELIABLE || !current() || !transportConnected ||
+              !participant || !isVehicleVideoSender(participant.identity, vehicleId) ||
+              observer.remoteParticipants.get(participant.identity) !== participant) return
+          const sample = decodeCameraState(body, vehicleId, lastState)
+          if (!sample) return
+          lastState = sample
+          setCameraState(sample)
+        })
+        observer.on(RoomEvent.ParticipantDisconnected, participant => {
+          if (current() && isVehicleVideoSender(participant.identity, vehicleId)) clearState()
+        })
         observer.on(RoomEvent.TrackPublished, subscribe)
         observer.on(RoomEvent.TrackSubscribed, addTrack)
         observer.on(RoomEvent.TrackUnsubscribed, track => {
@@ -254,13 +277,15 @@ export function useDrivingCameras(
         if (disposed) return
         ++frameEpoch
         transportConnected = false
+        clearState()
         updateFrames({})
         setConnected(false)
         setRecovering(true)
         setSignalRecovering(false)
       } : undefined,
-      onConnected: () => {
+      onConnected: session => {
         if (disposed) return
+        viewingSession.current = session
         transportConnected = true
         diagnostics?.record('video', 'video_connected')
         setConnected(true)
@@ -286,5 +311,5 @@ export function useDrivingCameras(
       void lifecycle.stop()
     }
   }, [vehicleId, bearer, recoverViewing, diagnostics])
-  return { tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, reportFrame, reportProgress }
+  return { viewingSession: viewingSession.current, tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, cameraState, reportFrame, reportProgress }
 }

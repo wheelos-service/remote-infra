@@ -425,6 +425,13 @@ class DeploymentTest(unittest.TestCase):
                 state = Path(directory)
                 deploy.prepare(state)
                 services = json.loads((state / 'compose.json').read_text())['services']
+                trace_env = services['livekit']['environment']
+                key = trace_env['TELEOP_TRACE_SFU_KEY']
+                self.assertEqual(key, services['gateway']['environment']['TELEOP_TRACE_SFU_KEY'])
+                self.assertNotEqual(key, services['gateway']['environment']['LIVEKIT_API_SECRET'])
+                self.assertNotIn(key, (state / 'runtime-config.js').read_text())
+                self.assertEqual(trace_env['TELEOP_TRACE_GATEWAY'],
+                                 f"http://{'caddy' if local else 'gateway'}:8080/internal/traces/livekit")
                 if local:
                     self.assertNotIn('ports', services['livekit'])
                     self.assertEqual(services['gateway']['network_mode'], 'service:caddy')
@@ -462,6 +469,24 @@ class DeploymentTest(unittest.TestCase):
             self.assertIn('192.168.20.30:53/udp', message)
             self.assertIn('http://192.168.20.30:3000', message)
             self.assertNotIn('localhost', message)
+
+    def test_first_bootstrap_waits_for_postgres_tcp_before_running_auth_admin(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(deploy, 'compose') as compose, \
+                patch.object(deploy, 'request', return_value={}), \
+                patch.object(deploy, 'configure_dashboard_session'), \
+                patch.multiple(deploy, LOCAL=True, PUBLIC_TLS=False, LAN_DOMAIN=False, MEDIA=False,
+                               APP='http://127.0.0.1:8443', AUTH='http://127.0.0.1:8444'):
+            state = Path(directory)
+            values = deploy.prepare(state)
+            services = json.loads((state / 'compose.json').read_text())['services']
+            probe = services['postgres']['healthcheck']['test']
+            self.assertEqual(probe[probe.index('-h') + 1], '127.0.0.1')
+            (state / 'configured').touch()
+            deploy.start(state, values)
+            calls = [call.args for call in compose.call_args_list]
+            bootstrap = next(i for i, args in enumerate(calls) if '/usr/local/bin/auth-admin' in args)
+            self.assertLess(calls.index((state, 'up', '-d', '--wait', 'postgres')), bootstrap)
+            self.assertTrue((state / 'bootstrapped').exists())
 
     def test_start_starts_adguard_only_for_domain_lan(self):
         for lan in (True, False):

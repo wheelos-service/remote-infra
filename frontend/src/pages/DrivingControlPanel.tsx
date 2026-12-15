@@ -1,15 +1,24 @@
+import { DebugSection } from '../features/layout/DebugView'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { DataPacket_Kind, Room, RoomEvent } from 'livekit-client'
 import { teleopConfig } from '../lib/teleop-config'
-import { ControlSessionClient, isControlReady, steeringAlignedHold } from '../lib/control-session-client'
+import { ControlSessionClient, isControlReady, type ControllerState } from '../lib/control-session-client'
 import { applyControlSafetyStrategy, type ControlSafetyEvent } from '../lib/control-safety'
 import { CONTROL_TIMING } from '../lib/control-timing'
-import type { ControlCommand, Gear } from '../lib/control-protocol'
+import type { ControlCommand } from '../lib/control-protocol'
+import type { ControlReadings } from '../lib/camera-state'
+import { readPedals, type PedalReadings } from '../lib/vehicle-telemetry'
+import type { DashboardTrace } from '../lib/dashboard-trace'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import {
   ControlInput, GamepadInput, bindGamepadInput, bindKeyboardInput,
   toV2ControlCommand, v2GamepadMapping, type GamepadView, type GamepadMapping,
 } from '../lib/control-input-adapter'
+
+const stateLabels: Record<ControllerState, string> = {
+  idle: '未申请', acquiring: '申请中', connecting: '连接中', ready: '控制会话已连接',
+  locked: '已锁定', releasing: '释放中', pending: '等待交接确认', closed: '已结束',
+}
 
 function withinBudget(promise: Promise<void>, message: string): Promise<void> {
   return Promise.race([
@@ -18,7 +27,7 @@ function withinBudget(promise: Promise<void>, message: string): Promise<void> {
   ])
 }
 
-export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onGearChange, diagnostics }: {
+export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, trace }: {
   vehicleId: string
   bearer: string
   requestBlocker?: string
@@ -27,11 +36,14 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   videoReady: boolean
   onBusyChange: (busy: boolean) => void
   onIntent: (vehicleId: string, command?: ControlCommand) => void
-  onGearChange: (gear: Gear | 'P' | undefined) => void
+  onReadingsChange: (readings: ControlReadings) => void
+  trace?: DashboardTrace
   diagnostics?: TeleopDiagnosticsBuffer
 }) {
   const controller = useRef<ControlSessionClient | undefined>(undefined)
   const sessionButton = useRef<HTMLButtonElement>(null)
+  const takeoverButton = useRef<HTMLButtonElement>(null)
+  const resetButton = useRef<HTMLButtonElement>(null)
   const stoppedSession = useRef<ControlSessionClient | undefined>(undefined)
   const releasingSession = useRef<ControlSessionClient | undefined>(undefined)
   const input = useRef<ControlInput | undefined>(undefined)
@@ -48,7 +60,8 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   const [faultNotice, setFaultNotice] = useState('')
   const [mediaPaused, setMediaPaused] = useState(false)
   const [vehicleArbitration, setVehicleArbitration] = useState<{
-    state?: string; safetyOverride?: string; errorCode?: string; reason?: string; drivingMode?: string; speedMps?: number; steeringPct?: number
+    state?: string; safetyOverride?: string; errorCode?: string; reason?: string; drivingMode?: string; speedMps?: number
+    sourceTimeMs?: number; pedals: PedalReadings
   }>()
   const [inputState, setInputState] = useState({ gamepadEnabled: false, message: '输入待命' })
   const [pad, setPad] = useState<GamepadView>()
@@ -141,10 +154,8 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
     const active = controller.current
     if (!active || active.state !== 'ready') return
     stoppedSession.current = active
-    if (input.current?.isAvailable) {
-      input.current.emergencyStop()
-      return
-    }
+    // Clear queued movement first. A stop must not wait behind a stalled send.
+    input.current?.setAvailable(false)
     const emergency: ControlCommand = { steering: 0, throttle: 0, brake: 100, direction: 0 }
     input.current?.suspend('已触发紧急制动')
     try {
@@ -159,7 +170,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
     if (!mounted.current) return
     const active = controller.current
     const state = active?.state
-    const ready = isControlReady(state, mediaReady.current) && Boolean(active?.neutralAcknowledged)
+    const ready = mediaReady.current && Boolean(active?.handheldReady) && stoppedSession.current !== active
     if (input.current?.isAvailable !== ready) input.current?.setAvailable(ready)
     if (!ready) onIntent(vehicleId)
     if (active && state === 'locked' && autoReleasedFor.current !== active) {
@@ -177,8 +188,8 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
     const controls = new ControlInput({
       send: async (intent) => {
         const active = controller.current
-        if (!active || !isControlReady(active.state, mediaReady.current)) throw new Error('控制或三路画面尚未就绪')
-        if (intent.action === 'emergency_stop') stoppedSession.current = active
+        if (!active || !mediaReady.current || !active.handheldReady) return
+        if (stoppedSession.current === active && intent.action !== 'stop') return
         const command = toV2ControlCommand(intent)
         active.setCommand(command)
         onIntent(vehicleId, command)
@@ -198,6 +209,9 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
         currentGear: () => controller.current?.actualGear,
         canDrive: () => mediaReady.current && controller.current?.handheldReady === true && stoppedSession.current !== controller.current,
         toggleControl: () => sessionButton.current?.click(),
+        requestTakeover: () => takeoverButton.current?.click(),
+        resetGuardian: () => resetButton.current?.click(),
+        emergencyStop: triggerEmergencyStop,
       })
     setMapping({ ...v2GamepadMapping })
     input.current = controls
@@ -285,7 +299,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
           destinationIdentities: [`vehicle-${vehicleId}`] })
       },
       disconnect: async () => { await room.disconnect() },
-    }, changed, undefined, verifyVideo)
+    }, changed, undefined, verifyVideo, trace)
     next.setMediaReady(mediaReady.current)
     controller.current = next
     room.on(RoomEvent.DataReceived, (body, participant, kind, topic) => {
@@ -299,12 +313,19 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
           const parsed = JSON.parse(new TextDecoder().decode(body)) as {
             type?: string
             sources_omitted?: boolean
-            telemetry?: { vehicle_id?: string; published_at_ms?: number; chassis?: { age_ms?: number; source_timestamp_ms?: number; message?: { gear_location?: string; driving_mode?: string; speed_mps?: number; steering_percentage?: number } } }
+            telemetry?: { vehicle_id?: string; published_at_ms?: number; chassis?: {
+              age_ms?: number; source_timestamp_ms?: number
+              message?: {
+                gear_location?: string; driving_mode?: string; speed_mps?: number; steering_percentage?: number
+                throttle_percentage?: number; brake_percentage?: number
+              }
+            } }
             sources?: { vehicle_status?: { age_ms?: number; source_timestamp_ms?: number; message?: { state?: string; safety_override?: string; error_code?: string; reason?: string } } }
           }
           if (parsed?.type !== 'vehicle.state' || parsed.telemetry?.vehicle_id !== vehicleId) return
           const status = parsed.sources?.vehicle_status?.message
-          const chassis = parsed.telemetry?.chassis?.message
+          const chassis = parsed.telemetry.chassis?.message
+          const sourceTime = parsed.telemetry.chassis?.source_timestamp_ms
           next.updateChassisGear(parsed.telemetry.chassis, parsed.telemetry.published_at_ms)
           next.updateArbitration(parsed.sources?.vehicle_status, parsed.telemetry.chassis, parsed.telemetry.published_at_ms, parsed.sources_omitted === true)
           const preserveStatus = Boolean(parsed.sources_omitted && !status)
@@ -316,21 +337,25 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
             reason: typeof status?.reason === 'string' ? status.reason : (preserveStatus ? previous?.reason : undefined),
             drivingMode: typeof chassis?.driving_mode === 'string' ? chassis.driving_mode : undefined,
             speedMps: typeof chassis?.speed_mps === 'number' ? chassis.speed_mps : undefined,
-            steeringPct: typeof chassis?.steering_percentage === 'number' ? chassis.steering_percentage : undefined,
+            sourceTimeMs: typeof sourceTime === 'number' ? sourceTime : undefined,
+            pedals: readPedals(chassis),
           }))
+          changed()
         } catch {
           // Ignore malformed optional telemetry envelopes; feedback remains authoritative.
         }
       }
     })
     room.on(RoomEvent.Disconnected, () => {
-      if (!['releasing', 'pending', 'closed'].includes(next.state)) applySafetyEvent('rtc_disconnected', next)
+      if (controller.current === next && !['locked', 'releasing', 'pending', 'closed'].includes(next.state)) applySafetyEvent('rtc_disconnected', next)
     })
     room.on(RoomEvent.Reconnecting, () => {
+      if (controller.current !== next) return
       next.setRtcReconnecting(true)
       applySafetyEvent('rtc_reconnecting', next)
     })
     room.on(RoomEvent.Reconnected, () => {
+      if (controller.current !== next) return
       next.setRtcReconnecting(false)
       applySafetyEvent('rtc_reconnected', next)
     })
@@ -358,13 +383,18 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   const requestTakeover = () => {
     const active = controller.current
     if (!active || stoppedSession.current === active || !isControlReady(active.state, mediaReady.current)) return
-    const command = steeringAlignedHold(vehicleArbitration?.steeringPct)
-    active.setCommand(command)
-    onIntent(vehicleId, command)
-    void active.tick()
+    const command = active.requestTakeover()
+    if (command) onIntent(vehicleId, command)
+  }
+  const resetGuardian = () => {
+    const active = controller.current
+    if (!active || stoppedSession.current === active || !mediaReady.current) return
+    if (active.requestGuardianReset()) onIntent(vehicleId)
   }
   const state = controller.current?.state ?? 'idle'
   const ready = isControlReady(state, videoReady) && Boolean(controller.current?.neutralAcknowledged)
+  const actionsAllowed = ready && stoppedSession.current !== controller.current
+  const recovery = state === 'ready' ? controller.current?.recoveryMessage : undefined
   const busy = state !== 'closed' && state !== 'idle'
   const pendingAfterError = state === 'pending' && Boolean(controller.current?.cleanupError)
   useEffect(() => {
@@ -384,110 +414,137 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
     return () => { cancelled = true; clearTimeout(timer) }
   }, [pendingAfterError])
   const actualGear = controller.current?.actualGear
-  useEffect(() => { onGearChange(actualGear) }, [actualGear, onGearChange])
-  const button = 'rounded border border-amber-600 px-3 py-2 disabled:opacity-40'
+  const requestedGear = state === 'ready' ? controller.current?.requestedGear : undefined
+  // A missing gear does not invalidate other measurements in a fresh sample.
+  const validUntilMs = controller.current?.chassisValidUntilMs ?? 0
+  const speedKph = typeof vehicleArbitration?.speedMps === 'number' && Number.isFinite(vehicleArbitration.speedMps)
+    ? vehicleArbitration.speedMps * 3.6 : undefined
+  const { sourceTimeMs, pedals } = vehicleArbitration ?? {}
+  useEffect(() => {
+    onReadingsChange({ sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals })
+  }, [sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals, onReadingsChange])
   return (
-    <section className="rounded-xl border border-amber-700 bg-amber-950/20 p-3 text-xs text-amber-100">
-      <p className="font-semibold">远程驾驶控制</p>
-      <p className="mt-1">目标：{vehicleId || '未选择'} · 状态：{state}</p>
-      {!busy && requestBlocker && <p role="status">{requestBlocker}</p>}
-      {verifyVideo && <p>{receiverReady ? '车端 native-v3 接收器在线' : '等待车端 native-v3 接收器心跳'}
-        {state === 'ready' && !controller.current?.neutralAcknowledged && ' · 正在验证中立指令回执'}</p>}
-      <div className="mt-3 flex flex-wrap gap-2">
-        <button ref={sessionButton} type="button" className={button}
-          disabled={busy ? state === 'releasing' || (state === 'pending' && !controller.current?.cleanupError)
-            : !vehicleId || !videoReady || !receiverReady || Boolean(requestBlocker)}
-          onClick={() => { if (busy) void releaseSession(); else void acquire() }}>
-          {busy ? '释放并等待车辆交接' : '申请控制权'}
-        </button>
-        <button type="button" disabled={!ready || stoppedSession.current === controller.current || controller.current?.remoteControlActive} onClick={requestTakeover} className={button}>
-          {controller.current?.remoteControlActive ? '车端已接管 REMOTE' : '请求接管（制动保持）'}
-        </button>
-      </div>
-      <details className="mt-3">
-        <summary>手柄检测与映射</summary>
-        <div className="mt-2 grid gap-2 sm:grid-cols-2">
-          {([
-            ['axisX', '转向轴'], ['axisY', '前后轴'],
-            ['emergencyButton', '急停按钮'], ['upButton', '加速按钮'], ['downButton', '行车制动按钮'],
-            ['gearCycleButton', '循环换挡按钮'], ['requestControlButton', '申请 / 释放控制权按钮'],
-            ['leftButton', '左转按钮'], ['rightButton', '右转按钮'],
-          ] as const).map(([key, label]) => <label key={key} className="flex items-center justify-between gap-2">
-            {label}<input type="number" aria-label={`手柄${label}编号`} value={mapping[key]} min={key === 'emergencyButton' ? 0 : -1}
-              className="w-20 rounded border border-amber-800 bg-slate-950 p-2"
-              onChange={event => {
-                const value = { ...mapping, [key]: event.currentTarget.valueAsNumber }
-                setMapping(value)
-                gamepad.current?.setMapping(value)
-              }} />
-          </label>)}
-          {(['invertX', 'invertY'] as const).map((key, index) => <label key={key}>
-            <input type="checkbox" checked={mapping[key]} onChange={event => {
-              const value = { ...mapping, [key]: event.currentTarget.checked }
-              setMapping(value)
-              gamepad.current?.setMapping(value)
-            }} /> {index === 0 ? '反转转向轴' : '反转前后轴'}
-          </label>)}
+    <section className="pane control-panel">
+      <header className="pane-header flex-wrap">
+        <h2>远程驾驶控制</h2>
+        <span>{vehicleId || '未选择'} · {stateLabels[state]}</span>
+      </header>
+      <div className="control-columns">
+        <div>
+          {!busy && requestBlocker && <p role="status">{requestBlocker}</p>}
+          {verifyVideo && <p>{receiverReady ? '车端接收器在线' : '等待车端接收器心跳'}
+            {state === 'ready' && !controller.current?.neutralAcknowledged && ' · 正在验证中立指令回执'}</p>}
+          <div className="mt-3 flex flex-wrap gap-2">
+            <button ref={sessionButton} type="button" className="action"
+              disabled={busy ? state === 'releasing' || (state === 'pending' && !controller.current?.cleanupError)
+                : !vehicleId || !videoReady || !receiverReady || Boolean(requestBlocker)}
+              onClick={() => { if (busy) void releaseSession(); else void acquire() }}>
+              {busy ? '释放并等待车辆交接' : '申请控制权'}
+            </button>
+            <button ref={takeoverButton} type="button" className="action" title="对齐转向并保持 20% 制动"
+              disabled={!actionsAllowed || !controller.current?.canRequestTakeover} onClick={requestTakeover}>
+              {state === 'ready' && controller.current?.remoteControlActive ? '车端已接管 REMOTE' : '请求接管（X）'}
+            </button>
+            <button ref={resetButton} type="button" className="action" title="仅限待命状态，需车速在 ±0.1 m/s 内"
+              disabled={!actionsAllowed || !controller.current?.canResetGuardian} onClick={resetGuardian}>
+              解除急停（RB）
+            </button>
+          </div>
+          <p className="mt-2">{videoReady
+            ? '三路画面正在出帧'
+            : mediaPaused
+              ? '画面短暂中断：驾驶输入已暂停'
+              : '三路画面未就绪：禁止申请或恢复输出'}</p>
         </div>
-      </details>
-      <p className="mt-2">{videoReady
-        ? '三路画面正在出帧'
-        : mediaPaused
-          ? '画面短暂中断：驾驶输入已暂停'
-          : '三路画面未就绪：禁止申请或恢复输出'}</p>
-      <div className="mt-3 flex flex-wrap items-center gap-2">
-        <select aria-label="控制手柄" className="rounded border border-amber-800 bg-slate-950 p-2"
-          value={pad?.selectedIndex ?? ''} onChange={(event) => {
-            gamepad.current?.select(event.target.value === '' ? null : Number(event.target.value))
-            event.currentTarget.blur()
-          }}>
-          <option value="">选择手柄</option>
-          {pad?.devices.map((device) => <option key={device.index} value={device.index}>{device.id}</option>)}
-        </select>
-        <button type="button" className={button} disabled={!pad?.pad || Boolean(pad.validation)}
-          onClick={() => gamepad.current?.confirmMapping(!pad?.confirmed)}>{pad?.confirmed ? '撤销映射确认' : '确认映射'}</button>
+        <div>
+          <details>
+            <summary>手柄检测与映射</summary>
+            <div className="mt-2 grid gap-2 sm:grid-cols-2">
+              {([
+                ['axisX', '转向轴'], ['axisY', '前后轴'],
+                ['emergencyButton', '急停按钮'], ['upButton', '加速按钮'], ['downButton', '行车制动按钮'],
+                ['gearCycleButton', '循环换挡按钮'], ['requestControlButton', '申请 / 释放控制权按钮'],
+                ['takeoverButton', '请求接管按钮'], ['resetButton', '解除急停按钮'],
+                ['leftButton', '左转按钮'], ['rightButton', '右转按钮'],
+              ] as const).map(([key, label]) => <label key={key} className="flex items-center justify-between gap-2">
+                {label}<input type="number" aria-label={`手柄${label}编号`} value={mapping[key]} min={key === 'emergencyButton' ? 0 : -1}
+                  className="w-20 rounded border border-slate-700 bg-slate-950 p-2"
+                  onChange={event => {
+                    const value = { ...mapping, [key]: event.currentTarget.valueAsNumber }
+                    setMapping(value)
+                    gamepad.current?.setMapping(value)
+                  }} />
+              </label>)}
+              {(['invertX', 'invertY'] as const).map((key, index) => <label key={key}>
+                <input type="checkbox" checked={mapping[key]} onChange={event => {
+                  const value = { ...mapping, [key]: event.currentTarget.checked }
+                  setMapping(value)
+                  gamepad.current?.setMapping(value)
+                }} /> {index === 0 ? '反转转向轴' : '反转前后轴'}
+              </label>)}
+            </div>
+          </details>
+          <div className="mt-3 flex flex-wrap items-center gap-2">
+            <select aria-label="控制手柄" className="rounded border border-slate-700 bg-slate-950 p-2"
+              value={pad?.selectedIndex ?? ''} onChange={(event) => {
+                gamepad.current?.select(event.target.value === '' ? null : Number(event.target.value))
+                event.currentTarget.blur()
+              }}>
+              <option value="">选择手柄</option>
+              {pad?.devices.map((device) => <option key={device.index} value={device.index}>{device.id}</option>)}
+            </select>
+            <button type="button" className="action" disabled={!pad?.pad || Boolean(pad.validation)}
+              onClick={() => gamepad.current?.confirmMapping(!pad?.confirmed)}>{pad?.confirmed ? '撤销映射确认' : '确认映射'}</button>
+          </div>
+          <p className="mt-2">{inputState.message} · {pad?.validation || pad?.message}</p>
+        </div>
       </div>
-      <p className="mt-2">{inputState.message} · {pad?.validation || pad?.message}</p>
-      {pad?.pad && <p className="mt-1">轴：{pad.pad.axes.map((value) => value.toFixed(2)).join(' / ')} · 按下按钮：{pad.pad.buttons.flatMap((value, index) => value.pressed ? [index] : []).join(', ') || '无'}</p>}
-      <p className="mt-2">请求挡位：{controller.current?.requestedGear ?? '—'} · 底盘挡位：{actualGear ?? '未知'}
-        {ready && !controller.current?.supportsGearControl && ' · 车端未声明挡位与行车制动支持，手柄仅可急停'}</p>
-      <p className="mt-2">反馈序号：{controller.current?.feedback?.accepted_sequence ?? '—'}；
-        {controller.current?.feedback?.reason ?? '等待本次会话反馈'}</p>
-      {vehicleArbitration && (vehicleArbitration.state || vehicleArbitration.drivingMode) && (
-        <p className="mt-1 text-amber-200" data-testid="vehicle-arbitration-status">
-          车端仲裁：{vehicleArbitration.state ?? '未知'}
-          {vehicleArbitration.safetyOverride ? ` · 覆盖：${vehicleArbitration.safetyOverride}` : ''}
-          {vehicleArbitration.drivingMode ? ` · 底盘模式：${vehicleArbitration.drivingMode}` : ''}
-          {typeof vehicleArbitration.speedMps === 'number' ? ` · 车速：${vehicleArbitration.speedMps.toFixed(2)} m/s` : ''}
-          {vehicleArbitration.errorCode && vehicleArbitration.errorCode !== 'ERROR_NONE' ? ` · 错误：${vehicleArbitration.errorCode}` : ''}
-          {vehicleArbitration.reason ? `（${vehicleArbitration.reason}）` : ''}
+      <div className="control-feedback">
+        <p>请求挡位：{controller.current?.requestedGear ?? '—'} · 底盘挡位：{actualGear ?? '未知'}
+          {ready && !controller.current?.supportsGearControl && ' · 车端未声明挡位与行车制动支持，手柄仅可急停'}</p>
+        <p>车端反馈：{controller.current?.feedback?.reason ?? '等待本次会话反馈'}</p>
+        {state === 'ready' && (
+          <p className="arbitration text-amber-200" data-testid="vehicle-arbitration-status">
+            Guardian 仲裁：{vehicleArbitration?.state ?? '未知'}
+            {' · 安全覆盖：'}{vehicleArbitration?.safetyOverride ?? '未知'}
+            {' · 错误码：'}{vehicleArbitration?.errorCode ?? '未知'}
+            {' · 原因：'}{vehicleArbitration?.reason || '—'}
+            {vehicleArbitration?.drivingMode ? ` · 底盘模式：${vehicleArbitration.drivingMode}` : ''}
+            {typeof vehicleArbitration?.speedMps === 'number' ? ` · 车速：${vehicleArbitration.speedMps.toFixed(2)} m/s` : ''}
+          </p>
+        )}
+        {recovery && <p role="status" className="arbitration" data-testid="guardian-recovery">{recovery}</p>}
+        <p>纵向配置：{teleopConfig.controlLongitudinalMode === 'speed' ? `速度模式（上限 ${(teleopConfig.maxRemoteSpeedMps ?? 5).toFixed(1)} m/s）` : '油门模式（0–100%）'}</p>
+        <p data-testid="control-feedback" data-sequence={controller.current?.feedback?.accepted_sequence}
+          data-command={JSON.stringify(controller.current?.feedback?.command)}>
+          指令设定（非底盘实测）：
+          {controller.current?.feedback?.command
+            ? `转向 ${controller.current.feedback.command.steering}% · ${
+              teleopConfig.controlLongitudinalMode === 'speed'
+                ? `速度 ${controller.current.feedback.command.throttle}% (${((controller.current.feedback.command.throttle / 100) * (teleopConfig.maxRemoteSpeedMps ?? 5)).toFixed(2)} m/s)`
+                : `油门 ${controller.current.feedback.command.throttle}%`
+            } · 制动 ${controller.current.feedback.command.brake}% · 方向 ${controller.current.feedback.command.direction}`
+            : '等待反馈'}
         </p>
-      )}
-      <p className="mt-1">纵向配置：{teleopConfig.controlLongitudinalMode === 'speed' ? `速度模式（上限 ${(teleopConfig.maxRemoteSpeedMps ?? 5).toFixed(1)} m/s）` : '油门模式（0–100%）'}</p>
-      <p data-testid="control-feedback" data-sequence={controller.current?.feedback?.accepted_sequence}
-        data-command={JSON.stringify(controller.current?.feedback?.command)} className="mt-2">
-        指令设定（非底盘实测）：
-        {controller.current?.feedback?.command
-          ? `转向 ${controller.current.feedback.command.steering}% · ${
-            teleopConfig.controlLongitudinalMode === 'speed'
-              ? `速度 ${controller.current.feedback.command.throttle}% (${((controller.current.feedback.command.throttle / 100) * (teleopConfig.maxRemoteSpeedMps ?? 5)).toFixed(2)} m/s)`
-              : `油门 ${controller.current.feedback.command.throttle}%`
-          } · 制动 ${controller.current.feedback.command.brake}% · 方向 ${controller.current.feedback.command.direction}`
-          : '等待反馈'}
-      </p>
-      {(faultNotice || message || controller.current?.error) && (
-        <p role="alert" className="mt-2 text-red-300">{faultNotice || controller.current?.error || message}</p>
-      )}
-      {controller.current?.cleanupError && <p role="alert" className="mt-2 text-red-300">交接清理：{controller.current.cleanupError}</p>}
-      <button type="button" className={`${button} mt-2`} disabled={!controller.current && !diagnostics}
-        onClick={downloadDiagnostics}>导出近期遥操作诊断</button>
-      <div className="fixed inset-x-0 bottom-0 z-[60] flex flex-wrap items-center justify-end gap-3 border-t border-amber-800 bg-slate-950 p-3 text-xs">
-        <span>{vehicleId} · {state} · {inputState.gamepadEnabled ? '手柄输入就绪' : '手柄输入待命'}</span>
-        <button type="button" disabled={!ready} className={button} onClick={() => {
+        {(faultNotice || message || controller.current?.error) && (
+          <p role="alert" className="text-red-300">{faultNotice || controller.current?.error || message}</p>
+        )}
+        {controller.current?.cleanupError && <p role="alert" className="text-red-300">交接清理：{controller.current.cleanupError}</p>}
+      </div>
+      <DebugSection title="控制与输入">
+        <p>会话状态 · {state}</p>
+        <p>反馈序号：{controller.current?.feedback?.accepted_sequence ?? '—'}</p>
+        {pad?.pad && <p className="mt-1">轴：{pad.pad.axes.map((value) => value.toFixed(2)).join(' / ')} · 按下按钮：{pad.pad.buttons.flatMap((value, index) => value.pressed ? [index] : []).join(', ') || '无'}</p>}
+        <button type="button" className="action mt-2" disabled={!controller.current && !diagnostics}
+          onClick={downloadDiagnostics}>导出近期遥操作诊断</button>
+      </DebugSection>
+      <div className="control-dock fixed inset-x-0 bottom-0 z-[60]">
+        <span>{vehicleId} · {stateLabels[state]} · {inputState.gamepadEnabled ? '手柄输入就绪' : '手柄输入待命'}</span>
+        <button type="button" disabled={!ready} className="action" onClick={() => {
           stoppedSession.current = controller.current
           input.current?.suspend('手柄已停用至本次会话结束')
         }}>停止并停用手柄</button>
-        <button type="button" disabled={state !== 'ready'} className="rounded border border-red-500 bg-red-950 px-4 py-2 disabled:opacity-40" onClick={triggerEmergencyStop}>急停（Space）</button>
+        <button type="button" disabled={state !== 'ready'} className="action emergency-stop" onClick={triggerEmergencyStop}>急停（Space）</button>
       </div>
     </section>
   )

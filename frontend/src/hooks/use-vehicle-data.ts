@@ -37,7 +37,8 @@ export function useVehicleData(vehicle: string, token: string | undefined, enabl
       } catch (error) {
         if (!disposed) setState((previous) => ({
           ...(previous.key === key ? previous : {}), key, loading: false,
-          error: error instanceof VehicleDataError ? error.message : '车辆数据读取失败',
+          error: error instanceof VehicleDataError && (!error.status || [401, 403, 507].includes(error.status))
+            ? error.message : '车辆数据读取失败，将自动重试。',
         }))
       } finally {
         if (!disposed) timer = setTimeout(poll, 2000)

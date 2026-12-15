@@ -65,8 +65,9 @@ export function useVehicles(accessToken?: string, organizationId = ''): Vehicles
         })
       } catch (error) {
         if (cancelled || controller.signal.aborted) return
-        const message =
-          error instanceof VehiclesApiError ? error.message : '获取车辆目录失败'
+        const message = !(error instanceof VehiclesApiError) ? '获取车辆目录失败'
+          : !error.status || error.status === 401 || error.status === 403 ? error.message
+            : '车辆目录暂不可用，将自动重试。缓存数据不能代表当前车辆状态。'
         setState((previous) => ({
           ...previous,
           status: 'error',

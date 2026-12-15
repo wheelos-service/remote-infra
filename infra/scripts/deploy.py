@@ -22,6 +22,7 @@ and the project's Docker volumes together. No vehicle configuration is seeded.
 import argparse
 import base64
 import hashlib
+import hmac
 import ipaddress
 import json
 import os
@@ -222,7 +223,9 @@ def prepare(state):
 }}
 """)
     volume = lambda name, target: f"{state / name}:{target}:ro"
+    trace_key = hmac.digest(values["livekit"].encode(), b"teleop-trace-sfu-v1", "sha256").hex()
     env = {
+        "TELEOP_TRACE_SFU_KEY": trace_key,
         "LIVEKIT_API_KEY": "teleop", "LIVEKIT_API_SECRET": values["livekit"],
         "LIVEKIT_URL": "http://livekit:7880", "REDIS_URL": "redis:6379",
         "AUTH_MODE": "oidc", "OIDC_ISSUER": AUTH, "OIDC_AUDIENCE": values["browser_id"],
@@ -245,7 +248,7 @@ def prepare(state):
             "environment": {"POSTGRES_USER": "teleop", "POSTGRES_DB": "teleop",
                             "POSTGRES_PASSWORD": values["postgres"]},
             "volumes": ["postgres:/var/lib/postgresql/data"],
-            "healthcheck": {"test": ["CMD", "pg_isready", "-U", "teleop", "-d", "teleop"],
+            "healthcheck": {"test": ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "teleop", "-d", "teleop"],
                             "interval": "2s", "timeout": "2s", "retries": 30},
         },
         "redis": {
@@ -264,7 +267,9 @@ def prepare(state):
                         f"{state / 'casdoor-logs'}:/logs"],
         },
         "livekit": {
-            "image": "teleop-livekit:master-4b9f2f75ed",
+            "image": "teleop-livekit:trace1-4b9f2f75ed",
+            "environment": {"TELEOP_TRACE_SFU_KEY": trace_key,
+                            "TELEOP_TRACE_GATEWAY": f"http://{'caddy' if LOCAL else 'gateway'}:8080/internal/traces/livekit"},
             "build": {"context": str(ROOT / "infra" / "livekit")},
             "pull_policy": "never",
             "command": ["--config", "/etc/livekit.yaml"],
@@ -422,6 +427,9 @@ def start(state, values):
         write(state / "configured", "Casdoor tenant initialized\n")
     configure_dashboard_session(state, values)
     if not (state / "bootstrapped").exists():
+        # Casdoor has its own database. The one-off --no-deps bootstrap must
+        # wait for PostgreSQL TCP, not the socket-only initdb server.
+        compose(state, "up", "-d", "--wait", "postgres")
         write(state / "bootstrap.json", {
             "org_id": values["org_id"], "org_name": "Fleet",
             "user_id": values["user_id"], "name": "Platform administrator",
