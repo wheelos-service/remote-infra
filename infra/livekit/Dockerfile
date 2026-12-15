@@ -10,7 +10,11 @@ WORKDIR /src/livekit
 COPY teleoptrace pkg/teleoptrace
 COPY trace.patch /tmp/trace.patch
 RUN git apply /tmp/trace.patch
-RUN go test ./pkg/teleoptrace && ./bootstrap.sh && mage && \
+# Use the Mage version and checksums from the pinned LiveKit module. Its
+# bootstrap script otherwise clones the current Mage default branch.
+RUN go install github.com/magefile/mage
+RUN --mount=type=cache,target=/go/pkg/mod \
+    go mod download && go test ./pkg/teleoptrace && mage && \
     go test ./pkg/sfu/packettrailer ./pkg/sfu -run 'Test(StripTrailer|DownTrackReplaysPacketTrailerStripOnRetransmit)'
 
 FROM alpine:3.24.4@sha256:f59abe656b692d901e184be3445e084786602108599d2a51d229c0f5a48c71bf
