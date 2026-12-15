@@ -14,3 +14,7 @@
 **/.pytest_cache
 **/*.log
 frontend/public/maps
+frontend/test-results
+frontend/playwright-report
+frontend/tests/*-snapshots
+.cache/dashboard-comparison*

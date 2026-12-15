@@ -1,3 +1,5 @@
+import { Building2, LogIn, ShieldCheck } from 'lucide-react'
+import { DebugSection } from '../features/layout/DebugView'
 import { useAuth } from '../app/AuthProvider'
 import { useOperationsNavigation } from '../app/useOperationsNavigation'
 import { OperationsShell } from '../features/layout/OperationsLayout'
@@ -10,12 +12,13 @@ export default function OperationsPlatform() {
   const auth = useAuth()
   const { state: route, update, error } = useOperationsNavigation()
   const organization = auth.organizations.find(org => org.org_id === auth.organizationId)
-  return <OperationsShell activeSection={route.page} onChangeSection={page => {
+  return <OperationsShell busy={auth.controlBusy} adminHref={organization?.can_manage ? '#/admin' : undefined} activeSection={route.page} onChangeSection={page => {
       if (!auth.controlBusy) update({ page, vehicle: '', driveVehicle: '', view: 'list' })
     }} topBar={
-      <header className="flex flex-wrap items-center justify-between gap-4 border-b border-slate-800 p-4 text-sm">
+      <div className={auth.accessToken ? 'session signed-in' : 'session'}>
+        {auth.accessToken && <>
         <div className="flex flex-wrap items-center gap-3">
-          {auth.authorizationContext?.mode === 'static' ? <span>静态授权</span> : <label>当前组织 <select aria-label="当前组织" className="rounded border border-slate-700 bg-slate-900 p-2"
+          {auth.authorizationContext?.mode === 'static' ? <span>静态授权</span> : <label className="flex items-center gap-2"><Building2 size={16} aria-hidden="true" /><select aria-label="当前组织" title={organization?.name} className="rounded border border-slate-700 bg-slate-900 p-2"
             value={auth.organizationId} disabled={auth.controlBusy || !auth.organizations.length} onChange={event => {
               auth.selectOrganization(event.target.value)
               update({ vehicle: '', driveVehicle: '', view: 'list' })
@@ -25,26 +28,25 @@ export default function OperationsPlatform() {
           </select></label>}
           {organization && <span>{organizationRoleLabels[organization.role]}</span>}
         </div>
-        <div className="flex gap-4">
-          {organization?.can_manage && <a href="#/admin" aria-disabled={auth.controlBusy} onClick={event => {
-            if (auth.controlBusy) event.preventDefault()
-          }}>组织管理</a>}
-          <span>{auth.operator?.Name}</span>
+        <div className="flex items-center gap-3">
+          <span className="operator-name" title={auth.operator?.Name}>{auth.operator?.Name}</span>
           {auth.accessToken && <button disabled={auth.controlBusy} onClick={auth.signOut}>退出登录</button>}
         </div>
-      </header>}>
+      </>}
+      </div>}>
       <div className="space-y-4">
+        <DebugSection title="授权环境">{auth.accessToken ? auth.authorizationContext?.mode ?? '加载中' : '未登录'}</DebugSection>
         {auth.controlBusy && <p role="status" className="text-amber-200">控制会话正在进行；请先安全释放并确认交接，再切换页面、组织或退出登录。</p>}
         {auth.error && <p role="alert" className="text-red-300">{auth.error}</p>}
         {error && <p role="alert">{error}</p>}
-        {!auth.accessToken ? <section className="space-y-4 rounded-xl border border-slate-800 p-8">
-          <h1 className="text-xl">登录组织运营平台</h1>
-          <p>使用组织账号登录，选择组织后访问获授权车辆。无模拟数据回退。</p>
-          <button disabled={auth.loading} className="rounded bg-sky-600 px-4 py-2" onClick={() => void auth.signIn()}>组织账号登录</button>
-          {auth.isDevLoginAvailable && <button className="ml-4" onClick={() => void auth.signInWithDevToken()}>本机开发令牌登录</button>}
+        {!auth.accessToken ? <section className="access-panel">
+          <ShieldCheck size={32} aria-hidden="true" /><h1>登录组织运营平台</h1>
+          <p>登录后选择组织，查看授权范围内的车辆。</p>
+          <button disabled={auth.loading} className="action primary" onClick={() => void auth.signIn()}><LogIn size={16} aria-hidden="true" />组织账号登录</button>
+          {auth.isDevLoginAvailable && <button className="action" onClick={() => void auth.signInWithDevToken()}>本机开发令牌登录</button>}
         </section> : !hasVehicleContext(auth.authorizationContext, auth.organizationId) ? <section className="space-y-3">
           <p>没有可用组织或组织上下文尚未加载。请联系组织管理员加入组织；不会显示其他租户数据。</p>
-          <button onClick={auth.refreshOrganizations}>刷新组织</button>
+          <button className="action" onClick={auth.refreshOrganizations}>刷新组织</button>
         </section> : route.page === 'alerts' ? <UnavailableVehicleAlertCenter />
           : route.page === 'tasks' ? <TaskManagement key={auth.organizationId} />
           : <AuthorizedVehicleContent key={auth.organizationId} section={route.page} selected={route.page === 'drive' ? route.driveVehicle : route.vehicle}

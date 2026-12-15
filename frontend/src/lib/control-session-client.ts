@@ -2,6 +2,7 @@ import type { DashboardTrace } from './dashboard-trace'
 import { z } from 'zod'
 import { CONTROL_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
 import { controlSafetyDecision } from './control-safety'
+import { LIVE_SAMPLE_MAX_AGE_MS } from './vehicle-telemetry'
 import { organizationHeaders, requestOrganization } from './organization-context'
 import {
   base64, controlCommandSchema, controlFeedbackSchema, neutralCommand, signControl,
@@ -51,7 +52,6 @@ export interface ControlConnection {
 // rather than coupling safety deadlines to packet cadence or sequence count.
 const MAX_PENDING_COMMANDS = 64
 const MAX_TRACE_EVENTS = 128
-const CHASSIS_GEAR_MAX_AGE_MS = 500
 const chassisGears = new Map<string, Gear | 'P'>([
   ['GEAR_DRIVE', 'D'], ['GEAR_REVERSE', 'R'], ['GEAR_NEUTRAL', 'N'], ['GEAR_PARKING', 'P'],
 ])
@@ -95,7 +95,7 @@ export class ControlSessionClient {
   get supportsGearControl(): boolean { return this.gearCapability }
   requestedGear?: Gear
   private chassisGear?: Gear | 'P'
-  private gearExpiresAt = 0
+  private chassisExpiresAt = 0
   feedback?: ControlFeedback
   error = ''
   cleanupError = ''
@@ -164,8 +164,10 @@ export class ControlSessionClient {
     return !this.verifyVideo || (this.feedback?.accepted_sequence ?? 0) > 0
   }
 
+  get chassisValidUntilMs() { return this.chassisExpiresAt }
+
   get actualGear() {
-    return performance.now() < this.gearExpiresAt ? this.chassisGear : undefined
+    return performance.now() < this.chassisExpiresAt ? this.chassisGear : undefined
   }
 
   get propulsionDirection(): -1 | 0 | 1 {
@@ -191,7 +193,7 @@ export class ControlSessionClient {
   }
 
   updateChassisGear(chassis?: TimedSample<{ gear_location?: string }>, publishedAt?: number): void {
-    this.gearExpiresAt = performance.now() + CHASSIS_GEAR_MAX_AGE_MS - this.sampleAge(chassis, publishedAt)
+    this.chassisExpiresAt = performance.now() + LIVE_SAMPLE_MAX_AGE_MS - this.sampleAge(chassis, publishedAt)
     this.chassisGear = chassisGears.get(chassis?.message?.gear_location ?? '')
   }
 

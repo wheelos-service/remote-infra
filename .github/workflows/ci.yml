@@ -24,6 +24,7 @@ jobs:
           npm ci --prefix packages/teleop-shared
           npm ci --prefix frontend
           npm --prefix packages/teleop-shared test
+          npm --prefix frontend run lint
           npm --prefix frontend run build
           npm --prefix frontend test
       - run: docker build -f frontend/Dockerfile -t teleop-frontend:ci .
@@ -31,6 +32,31 @@ jobs:
         with:
           name: frontend-static
           path: frontend/dist
+  frontend-visual:
+    # Match the platform fonts in the checked-in Chromium screenshots.
+    runs-on: macos-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            packages/teleop-shared/package-lock.json
+      - run: npm ci --prefix packages/teleop-shared
+      - working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install chromium --only-shell
+          npm run test:visual
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: dashboard-diffs
+          path: frontend/test-results/
+          if-no-files-found: ignore
   gateway:
     runs-on: ubuntu-latest
     services:

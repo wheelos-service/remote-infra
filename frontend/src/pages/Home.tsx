@@ -1,4 +1,5 @@
 import React, { useState } from 'react'
+import { ArrowLeft } from 'lucide-react'
 import { useMockFleet } from '../app/MockFleetProvider'
 import { initialAlertFilters, type AlertSection, type AlertFilters } from '../lib/vehicle-alerts'
 import { useOperationsNavigation } from '../app/useOperationsNavigation'
@@ -8,6 +9,7 @@ import RemoteDriving from './RemoteDriving'
 import VehicleAlertCenter from './VehicleAlertCenter'
 import VehicleMonitor from './VehicleMonitor'
 import { OperationsShell, TopBar, type MainSection } from '../features/layout/OperationsLayout'
+import { TelemetryDebug } from '../features/layout/DebugView'
 import TaskCenter from '../features/tasks/TaskCenter'
 
 const HomePage: React.FC = () => {
@@ -74,7 +76,7 @@ const HomePage: React.FC = () => {
   }
 
   /**
-   * Handles switching main sections from the side navigation.
+   * Handles switching main sections from the main navigation.
    * Resets monitor mode to list when entering vehicle monitoring.
    */
   const handleChangeSection = (section: MainSection) => {
@@ -92,7 +94,7 @@ const HomePage: React.FC = () => {
       <a href="#/" className="text-sky-300">返回车队总览</a></section>
   } else if (!mock.map || !mock.vehicles.entries.length) {
     content = <PlaceholderSection title={mock.error ? '数据加载失败' : '正在加载车队数据'}
-      description={mock.error ?? '读取本地地图与八车 Mock 数据，不连接真实车辆。'} />
+      description={mock.error ? '无法读取本地地图。请在调试视图中检查地图资源或重新选择地图。' : '正在读取本地地图与模拟车辆数据。'} />
   } else if (activeSection === 'fleet') {
     content = (
       <FleetOverviewPage selected={selected} onSelect={handleSelectVehicle} onAlerts={openAlerts}
@@ -129,21 +131,22 @@ const HomePage: React.FC = () => {
   }
 
   return (
-    <OperationsShell activeSection={activeSection} onChangeSection={handleChangeSection} topBar={<TopBar />}>
-          {returnToAlerts && (activeSection === 'monitor' || activeSection === 'drive') &&
-            <button type="button" onClick={() => { setActiveSection('alerts'); setReturnToAlerts(false) }}
-              className="mb-3 rounded border border-sky-800 px-3 py-1.5 text-xs text-sky-200">← 返回告警处置</button>}
-          {content}
-          {!navigationError && mock.map && mock.vehicles.entries.length > 0 && <div hidden={activeSection !== 'alerts'} className="h-full min-h-0">
-            <VehicleAlertCenter filters={alertFilters} section={alertSection} onSection={setAlertSection}
-              onChange={setAlertFilters} onNavigate={(id) => {
-                setAlertFilters((current) => ({ ...current, selectedVehicle: id }))
-                setSelectedVehicleId(id)
-                setMonitorMode('detail')
-                setReturnToAlerts(true)
-                setActiveSection('monitor')
-              }} />
-          </div>}
+    <OperationsShell activeSection={activeSection} onChangeSection={handleChangeSection} adminHref={window.location.pathname + '#/admin'} topBar={<TopBar />}>
+      {returnToAlerts && (activeSection === 'monitor' || activeSection === 'drive') &&
+        <button type="button" onClick={() => { setActiveSection('alerts'); setReturnToAlerts(false) }}
+          className="action mb-3"><ArrowLeft size={16} aria-hidden="true" />返回告警处置</button>}
+      <TelemetryDebug entries={mock.vehicles.entries} />
+      {content}
+      {!navigationError && mock.map && mock.vehicles.entries.length > 0 && <div hidden={activeSection !== 'alerts'} className="h-full min-h-0">
+        <VehicleAlertCenter active={activeSection === 'alerts'} filters={alertFilters} section={alertSection} onSection={setAlertSection}
+          onChange={setAlertFilters} onNavigate={(id) => {
+            setAlertFilters((current) => ({ ...current, selectedVehicle: id }))
+            setSelectedVehicleId(id)
+            setMonitorMode('detail')
+            setReturnToAlerts(true)
+            setActiveSection('monitor')
+          }} />
+      </div>}
     </OperationsShell>
   )
 }

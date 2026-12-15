@@ -63,16 +63,17 @@ function isLocalHost(): boolean {
   return ['localhost', '127.0.0.1', '[::1]'].includes(window.location.hostname)
 }
 
-async function responseError(response: Response): Promise<Error> {
-  const detail = (await response.text()).trim()
-  return new Error(detail || `请求失败 (${response.status})`)
+// Authentication responses and callback descriptions can contain private details.
+function responseError(response: Response): Error {
+  return new Error(response.status === 401 || response.status === 403
+    ? '身份验证未通过，请重新登录' : '登录服务暂不可用，请稍后重试')
 }
 
 async function validateAccessToken(token: string): Promise<OperatorClaims> {
   const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/auth/me`, {
     headers: { Authorization: `Bearer ${token}` },
   })
-  if (!response.ok) throw await responseError(response)
+  if (!response.ok) throw responseError(response)
   const claims = (await response.json()) as OperatorClaims
   if (!claims.Name) throw new Error('网关未返回有效的操作员身份')
   return claims
@@ -117,8 +118,8 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       if (id) sessionStorage.setItem('teleop.organization', id)
       else sessionStorage.removeItem('teleop.organization')
       setError(undefined)
-    }).catch(cause => {
-      if (!controller.signal.aborted) setError(cause instanceof Error ? cause.message : '组织上下文不可用')
+    }).catch(() => {
+      if (!controller.signal.aborted) setError('组织信息暂不可用，请刷新组织或重新登录')
     })
     return () => controller.abort()
   }, [accessToken, contextRevision])
@@ -148,7 +149,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         if (oauthError) {
           sessionStorage.removeItem('teleop.oidc.state')
           sessionStorage.removeItem('teleop.oidc.verifier')
-          throw new Error(callback.get('error_description') || '单点登录失败')
+          throw new Error('单点登录未完成，请重新登录')
         }
 
         const code = callback.get('code')
@@ -176,7 +177,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
             code_verifier: verifier,
           }),
         })
-        if (!response.ok) throw await responseError(response)
+        if (!response.ok) throw responseError(response)
         const tokenResponse = (await response.json()) as { access_token?: string }
         if (!tokenResponse.access_token) throw new Error('登录响应中未包含访问令牌')
 
@@ -187,7 +188,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
         restoreAuthenticatedRoute(returnPath)
       } catch (cause) {
         if (!cancelled) {
-          setError(cause instanceof Error ? cause.message : '登录状态校验失败')
+          setError(cause instanceof Error && cause.name === 'Error' ? cause.message : '登录状态校验失败')
         }
       } finally {
         if (!cancelled) setLoading(false)
@@ -223,7 +224,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
       })
       window.location.assign(`${teleopConfig.authorizeUrl}?${query}`)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '无法启动登录流程')
+      setError(cause instanceof Error && cause.name === 'Error' ? cause.message : '无法启动登录流程')
     }
   }, [])
 
@@ -238,7 +239,7 @@ export const AuthProvider: React.FC<React.PropsWithChildren> = ({ children }) =>
     try {
       await acceptToken(token)
     } catch (cause) {
-      setError(cause instanceof Error ? cause.message : '开发令牌校验失败')
+      setError(cause instanceof Error && cause.name === 'Error' ? cause.message : '开发令牌校验失败')
     }
   }, [acceptToken, isDevLoginAvailable])
 
