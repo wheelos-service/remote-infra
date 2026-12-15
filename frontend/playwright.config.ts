@@ -11,7 +11,7 @@ export default defineConfig({
     viewport: { width: 1440, height: 900 }, contextOptions: { reducedMotion: 'reduce' }, serviceWorkers: 'block',
   },
   expect: {
-    toHaveScreenshot: { animations: 'disabled', maxDiffPixelRatio: 0.001 },
+    toHaveScreenshot: { animations: 'disabled', maxDiffPixelRatio: 0.001, stylePath: './tests/screenshot.css' },
   },
   webServer: {
     command: 'npm run dev',
