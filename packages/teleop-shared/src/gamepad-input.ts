@@ -10,6 +10,9 @@ type TriggerControls = {
     standardMapping?: GamepadMapping;
     currentGear?: () => keyof typeof nextGearAction | undefined;
     toggleControl?: () => void;
+    requestTakeover?: () => void;
+    resetGuardian?: () => void;
+    emergencyStop?: () => void;
     canDrive?: () => boolean;
 };
 
@@ -18,6 +21,7 @@ export type GamepadMapping = {
     emergencyButton: number;
     upButton: number; downButton: number; leftButton: number; rightButton: number;
     gearCycleButton: number; requestControlButton: number;
+    takeoverButton: number; resetButton: number;
     parkButton: number; autoEnterButton: number; autoExitButton: number;
 };
 
@@ -26,6 +30,7 @@ export const defaultGamepadMapping: GamepadMapping = {
     emergencyButton: 1,
     upButton: 12, downButton: 13, leftButton: 14, rightButton: 15,
     gearCycleButton: 6, requestControlButton: 7,
+    takeoverButton: 2, resetButton: 5,
     parkButton: 0,
     autoEnterButton: 9, autoExitButton: 8,
 };
@@ -44,7 +49,7 @@ export function validateMapping(mapping: GamepadMapping, pad: Pad): string {
     const axes = [mapping.axisX, mapping.axisY];
     const directions = [mapping.upButton, mapping.downButton, mapping.leftButton, mapping.rightButton];
     const actions = Object.keys(vehicleActionButtons).map(key => mapping[key as keyof typeof vehicleActionButtons]);
-    actions.push(mapping.requestControlButton);
+    actions.push(mapping.requestControlButton, mapping.takeoverButton, mapping.resetButton);
     const buttons = [mapping.emergencyButton, ...directions, ...actions];
     if (axes.some(index => !Number.isInteger(index) || index < -1 || index >= pad.axes.length) ||
         directions.some(index => !Number.isInteger(index) || index < -1) ||
@@ -77,7 +82,8 @@ export class GamepadInput {
     private message = '等待连接手柄';
     private validation = '';
     private previousActions = new Set<(typeof vehicleActionButtons)[keyof typeof vehicleActionButtons]>();
-    private requestHeld = true;
+    private sessionButtonHeld = true;
+    private emergencyHeld = false;
 
     constructor(private readonly input: ControlInput, private readonly onView: (view: GamepadView) => void,
         private readonly propulsionDirection: () => -1 | 0 | 1 = () => 0,
@@ -106,7 +112,7 @@ export class GamepadInput {
     setMapping(mapping: GamepadMapping): void {
         this.disarm('映射已修改，请重新确认');
         this.mapping = {...mapping};
-        this.requestHeld = true;
+        this.resetTriggerEdge();
         this.confirmed = false;
         this.validation = this.pad ? validateMapping(this.mapping, this.pad) : '';
         this.report();
@@ -114,7 +120,7 @@ export class GamepadInput {
 
     confirmMapping(confirmed: boolean): void {
         this.disarm(confirmed ? '映射已确认' : '请先检测并确认映射');
-        this.requestHeld = true;
+        this.resetTriggerEdge();
         this.confirmed = Boolean(confirmed && this.pad && !validateMapping(this.mapping, this.pad));
         this.report();
     }
@@ -136,7 +142,7 @@ export class GamepadInput {
 
     resetTriggerEdge(): void {
         // Browsers can suspend polling in the background and miss the start of a press.
-        this.requestHeld = true;
+        this.sessionButtonHeld = true;
     }
 
     disconnected(index: number): void {
@@ -164,7 +170,8 @@ export class GamepadInput {
             this.identity = identity;
             this.confirmed = Boolean(firstConnection && this.mapping === this.triggers.standardMapping && pad.mapping === 'standard' &&
                 !validateMapping(this.mapping, pad));
-            this.requestHeld = true;
+            this.resetTriggerEdge();
+            this.emergencyHeld = false;
         }
         this.pad = pad;
         const actions = Object.entries(vehicleActionButtons)
@@ -174,33 +181,43 @@ export class GamepadInput {
             }).map(([, action]) => action);
         const freshActions = actions.filter(action => !this.previousActions.has(action));
         this.previousActions = new Set(actions);
-        const requestPressed = Boolean(pad.buttons[this.mapping.requestControlButton]?.pressed);
-        const freshRequest = requestPressed && !this.requestHeld;
-        this.requestHeld = requestPressed;
+        const down = (index: number) => index >= 0 && Boolean(pad.buttons[index]?.pressed);
+        const request = down(this.mapping.requestControlButton);
+        const takeover = down(this.mapping.takeoverButton);
+        const reset = down(this.mapping.resetButton);
+        const count = Number(request) + Number(takeover) + Number(reset);
+        // Consume edges even while ineligible. Neither a new session nor
+        // releasing one button in a chord may turn a held press into a request.
+        const freshRequest = count === 1 && !this.sessionButtonHeld;
+        this.sessionButtonHeld = count > 0;
         this.validation = validateMapping(this.mapping, pad);
         if (!foreground || this.validation || !this.confirmed) {
             this.disarm(!foreground ? '手柄输入已暂停：页面失焦或正在编辑' : this.validation || '等待确认手柄映射');
             this.report();
             return;
         }
-        const down = (index: number) => index >= 0 && pad.buttons[index].pressed;
         const emergency = down(this.mapping.emergencyButton);
         const axis = (index: number, invert: boolean) => index < 0 ? 0 : pad.axes[index] * (invert ? -1 : 1);
         const x = axis(this.mapping.axisX, this.mapping.invertX);
         const y = axis(this.mapping.axisY, this.mapping.invertY);
-        if (emergency && this.input.isAvailable) {
-            if (!this.input.isEmergencyLatched) this.input.emergencyStop();
+        if (emergency) {
+            if (!this.emergencyHeld && this.triggers.emergencyStop) this.triggers.emergencyStop();
+            else if (!this.triggers.emergencyStop && this.input.isAvailable && !this.input.isEmergencyLatched) this.input.emergencyStop();
             this.disarm('紧急制动已触发');
-        } else if (requestPressed) {
+        } else if (count > 0) {
             this.disarm('会话按钮已按下');
-            if (freshRequest && actions.length === 0 && !emergency) this.triggers.toggleControl?.();
+            if (freshRequest && actions.length === 0) {
+                if (request) this.triggers.toggleControl?.();
+                else if (takeover) this.triggers.requestTakeover?.();
+                else this.triggers.resetGuardian?.();
+            }
         } else if (!this.input.isAvailable || this.input.isKeyboardEnabled || this.input.isEmergencyLatched ||
             this.triggers.canDrive?.() === false) {
             this.disarm('手柄驾驶未就绪');
         } else if (!Number.isFinite(x) || !Number.isFinite(y) || Math.abs(x) > 1 || Math.abs(y) > 1) {
             this.disarm('手柄轴值异常：已停止');
         } else if (!this.supportsDriving()) {
-            this.disarm('车端未开放挡位与行车制动；手柄仅可急停');
+            this.disarm('车端未开放挡位与行车制动');
         } else {
             const horizontal = analogAxis(x);
             const longitudinal = -analogAxis(y);
@@ -253,6 +270,7 @@ export class GamepadInput {
                 this.message = `油门 ${(throttle * 100).toFixed(1)}% · 行车制动 ${(brake * 100).toFixed(1)}% · 转向 ${(steering * 100).toFixed(1)}%`;
             }
         }
+        this.emergencyHeld = emergency;
         this.report();
     }
 }

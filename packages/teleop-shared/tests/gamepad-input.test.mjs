@@ -114,17 +114,72 @@ test('LT cycles from fresh chassis feedback and retries the same target after a 
 test('RT requests control once before a session, only after confirmation and a fresh foreground press', t => {
     let requests = 0;
     const h = setup(t, undefined, undefined, undefined, {toggleControl: () => requests++});
-    h.monitor.setMapping({...defaultGamepadMapping, requestControlButton: 5});
+    h.monitor.setMapping({...defaultGamepadMapping, requestControlButton: 5, resetButton: 7});
     h.button(5, true); h.poll(); h.monitor.confirmMapping(true); h.poll();
     assert.equal(requests, 0);
     h.button(5, false); h.poll();
     h.button(5, true); h.poll(false); h.poll();
     assert.equal(requests, 0);
-    h.button(5, false); h.button(7, true); h.poll();
+    h.button(5, false); h.poll(); h.button(7, true); h.poll();
     assert.equal(requests, 0);
+    h.button(7, false); h.poll();
     h.button(5, true); h.poll(); h.poll();
     assert.equal(requests, 1);
     assert.equal(h.input.isGamepadEnabled, false);
+    assert.deepEqual(h.sent, []);
+});
+
+test('X and RB act once before driving is armed, suppress chords and require release after focus or remapping', t => {
+    const events = [];
+    let eligible = false;
+    const h = setup(t, undefined, undefined, undefined, {
+        standardMapping: defaultGamepadMapping,
+        canDrive: () => false,
+        requestTakeover: () => { if (eligible) events.push('takeover'); },
+        resetGuardian: () => { if (eligible) events.push('reset'); },
+        toggleControl: () => events.push('session'),
+        emergencyStop: () => events.push('emergency'),
+    });
+    const press = index => { h.button(index, true); h.poll(); h.poll(); };
+    const release = index => { h.button(index, false); h.poll(); };
+    press(2); release(2); press(5);
+    eligible = true; h.poll(); release(5);
+    assert.deepEqual(events, []);
+    press(2); release(2); press(5); release(5);
+    assert.deepEqual(events, ['takeover', 'reset']);
+    h.button(2, true); press(5); release(2); release(5);
+    h.button(7, true); press(5); release(7); release(5);
+    h.button(6, true); press(2); release(6); release(2);
+    h.button(5, true); h.poll(false); h.poll(); release(5);
+    h.monitor.resetTriggerEdge(); press(2); release(2);
+    assert.deepEqual(events, ['takeover', 'reset']);
+    h.button(1, true); press(5); release(1); release(5);
+    assert.deepEqual(events, ['takeover', 'reset', 'emergency']);
+    h.monitor.setMapping({...defaultGamepadMapping, takeoverButton: 4, resetButton: 3});
+    press(3); h.monitor.confirmMapping(true); h.poll(); release(3);
+    press(5); release(5); press(2); release(2);
+    press(4); release(4); press(3); release(3);
+    assert.deepEqual(events, ['takeover', 'reset', 'emergency', 'takeover', 'reset']);
+    assert.equal(h.input.isGamepadEnabled, false);
+    assert.deepEqual(h.sent, []);
+});
+
+test('holding X across takeover waits for button release and neutral sticks', t => {
+    let remote = false, attempts = 0;
+    const h = setup(t, undefined, undefined, undefined, {
+        standardMapping: defaultGamepadMapping,
+        canDrive: () => remote,
+        requestTakeover: () => { attempts++; remote = true; },
+    });
+    h.input.setAvailable(true);
+    h.poll();
+    h.button(2, true); h.poll(); h.poll();
+    assert.equal(attempts, 1);
+    assert.equal(h.input.isGamepadEnabled, false);
+    h.device.axes[3] = -1; h.button(2, false); h.poll();
+    assert.equal(h.input.isGamepadEnabled, false);
+    h.device.axes.fill(0); h.poll();
+    assert.equal(h.input.isGamepadEnabled, true);
     assert.deepEqual(h.sent, []);
 });
 
@@ -194,6 +249,8 @@ test('mapping rejects out-of-range, repeated and missing direction controls', ()
     assert.equal(validateMapping({...defaultGamepadMapping, leftButton: 4}, device), '');
     for (const change of [
         {axisX: 4}, {emergencyButton: 20}, {emergencyButton: 6}, {leftButton: 7}, {gearCycleButton: 7}, {requestControlButton: 13},
+        {takeoverButton: 5}, {resetButton: 2}, {takeoverButton: 1}, {resetButton: 7},
+        {resetButton: 6}, {takeoverButton: 12}, {resetButton: 16}, {takeoverButton: NaN},
         {axisX: 0.5}, {upButton: NaN}, {axisY: 0}, {parkButton: 1}, {autoEnterButton: 16},
         {axisX: -1, axisY: -1, upButton: -1, downButton: -1, leftButton: -1, rightButton: -1},
     ]) assert.ok(validateMapping({...defaultGamepadMapping, ...change}, device));

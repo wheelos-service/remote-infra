@@ -5,23 +5,31 @@ export { DataPacket_Kind, DisconnectReason, RoomEvent, Track } from 'livekit-cli
 
 export class Room extends LiveRoom {
   private readonly publisher = {
-    identity: location.search === '?control-fixture' ? 'vehicle-sim-001' : 'vehicle-test-one',
+    identity: new URLSearchParams(location.search).has('control-fixture') ? 'vehicle-sim-001' : 'vehicle-test-one',
     trackPublications: new Map(),
   } as RemoteParticipant
   private readonly receive = (event: Event) => {
     const packet = new TextEncoder().encode(JSON.stringify((event as CustomEvent).detail))
-    this.emit(RoomEvent.DataReceived, packet, this.publisher, DataPacket_Kind.RELIABLE, 'vehicle.state')
+    const topic = event.type === 'test-control-feedback' ? 'vehicle.control.feedback.v2' : 'vehicle.state'
+    this.emit(RoomEvent.DataReceived, packet, this.publisher, DataPacket_Kind.RELIABLE, topic)
   }
   connect = async () => {
-    this.localParticipant.publishData = async (_, options) => {
+    this.localParticipant.publishData = async (body, options) => {
+      if (options?.topic === 'vehicle.control.v2' && new URLSearchParams(location.search).has('guardian')) {
+        const { sequence, command } = JSON.parse(new TextDecoder().decode(body))
+        window.dispatchEvent(new CustomEvent('test-control-published', { detail: { sequence, command } }))
+        return
+      }
       if (options?.topic !== 'vehicle.control.transport-ready') throw new Error('Unexpected test publication')
     }
     this.remoteParticipants.set(this.publisher.identity, this.publisher)
     window.addEventListener('test-vehicle-state', this.receive)
+    window.addEventListener('test-control-feedback', this.receive)
     document.body.dataset.testRoom = 'connected'
   }
   disconnect = async () => {
     window.removeEventListener('test-vehicle-state', this.receive)
+    window.removeEventListener('test-control-feedback', this.receive)
     delete document.body.dataset.testRoom
     this.remoteParticipants.clear()
   }

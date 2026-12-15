@@ -125,10 +125,10 @@ const server = http.createServer(async (req, res) => {
         control_tick_ms: 50,
         watchdog_pause_ms: 300,
         watchdog_lock_ms: 1500,
-        rtc_reconnect_grace_ms: 1200,
+        rtc_reconnect_grace_ms: 1500,
         media_pause_grace_ms: 5000,
-        ack_budget_ms: 600,
-        feedback_timeout_ms: 1000,
+        ack_budget_ms: 1500,
+        feedback_timeout_ms: 1500,
         context_ttl_ms: 5000,
       },
     })
@@ -556,7 +556,7 @@ test('E2E Exception Flows: L0 503 retries & maintenance reject, L1 video rebuild
   await assert.rejects(conflictCtrl.acquire(), /控制权已被占用/)
   assert.equal(conflictCtrl.state, 'idle')
 
-  // 3. L1 Control Reconnecting (<1.2s) + PAUSED feedback + late Reliable ACK + global Space E-Stop
+  // 3. Control reconnect (<1.5s) + PAUSED feedback + late Reliable ACK + global Space E-Stop
   state.conflict409 = false
   state.control503Count = 1
   const receiver = new FakeReceiver()
@@ -593,8 +593,10 @@ test('E2E Exception Flows: L0 503 retries & maintenance reject, L1 video rebuild
   // Deliver pre-reconnect Reliable ACK right after Reconnected: must NOT fail with unexpected_ack!
   ctrl.acceptFeedback('vehicle-car-e2e', true, heldFeedback)
   assert.equal(ctrl.state, 'ready')
+  assert.equal(ctrl.inputSuspended, true)
   await ctrl.tick()
   assert.deepEqual(receiver.lastCommand, { steering: 0, throttle: 0, brake: 0, direction: 0 })
+  assert.equal(ctrl.inputSuspended, false)
 
   // L3 Global Space E-Stop via single bindKeyboardInput listener (no keyboard driving enabled)
   const controls = new ControlInput({

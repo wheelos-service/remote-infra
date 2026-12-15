@@ -963,7 +963,7 @@ test('v2 canonical signing rejects float and conflicting pedal commands', () => 
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, brake: 1 } }))
 })
 
-function controllerFixture(renewAfter = 10000, releaseFailures = 0, timingPolicy) {
+function controllerFixture(renewAfter = 10000, releaseFailures = 0, timingPolicy, verifyVideo) {
   let instanceId
   let sequence = 0
   const calls = [], publishedCommands = []
@@ -971,6 +971,7 @@ function controllerFixture(renewAfter = 10000, releaseFailures = 0, timingPolicy
     session_id: 'e0dfe6c0-63ee-416d-81b1-689bf10c785d', vehicle_id: 'car-test',
     protocol_version: 2, sender_identity: 'control-e0dfe6c0-63ee-416d-81b1-689bf10c785d',
     status: 'ACTIVE',
+    ...(verifyVideo ? { contract_version: 3, receiver_instance_id: 'a'.repeat(32) } : {}),
   }
 
   const connection = {
@@ -999,16 +1000,369 @@ function controllerFixture(renewAfter = 10000, releaseFailures = 0, timingPolicy
     }
     throw new Error('Unexpected request')
   }
-  const controller = new ControlSessionClient('car-test', 'http://localhost', 'test-bearer', connection, () => {}, request)
+  const controller = new ControlSessionClient('car-test', 'http://localhost', 'test-bearer', connection, () => {}, request, verifyVideo)
   const feedback = () => ({
     version: 2, type: 'control.feedback', vehicle_id: 'car-test', session_id: session.session_id,
     receiver_instance_id: 'a'.repeat(32), revision: 1, accepted_sequence: sequence,
-    status: 'READY', reason: 'awaiting_command', last_rejection: '', simulation: true, command: null,
+    status: sequence ? 'APPLIED' : 'READY', reason: sequence ? 'cyber_published' : 'awaiting_command',
+    last_rejection: '', simulation: verifyVideo ? undefined : true, command: publishedCommands.at(-1) ?? null,
   })
   const accept = (data = feedback(), sender = 'vehicle-car-test') =>
     controller.acceptFeedback(sender, true, new TextEncoder().encode(JSON.stringify(data)))
   return { controller, connection, calls, publishedCommands, feedback, accept, request }
 }
+
+function recoveryClock(t) {
+  let now = 1000
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  t.mock.method(performance, 'now', () => now)
+  t.mock.method(Date, 'now', () => 1_700_000_000_000 + now)
+  return ms => { now += ms }
+}
+
+async function recoverySession(t, verifyVideo = () => true) {
+  const f = controllerFixture(10000, 0, undefined, verifyVideo)
+  const c = f.controller
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept({ ...f.feedback(), reason: 'awaiting_command_gear_v1' })
+  c.updateChassisGear({ message: { gear_location: 'GEAR_DRIVE' }, source_timestamp_ms: Date.now(), age_ms: 0 }, Date.now())
+  const echo = async () => { await c.tick(); f.accept() }
+  const report = (state, { speed = 0, mode = 'COMPLETE_AUTO_DRIVE', steering = 11, statusAge = 0, chassisAge = 0,
+    override = state === 'EMERGENCY' ? 'SAFETY_OVERRIDE_HARD_ESTOP' : 'SAFETY_OVERRIDE_NONE',
+    reason = '', error = 'ERROR_NONE', omitted = false } = {}) => {
+    const wall = Date.now()
+    const sample = (message, age) => ({ message, source_timestamp_ms: wall - age, age_ms: age })
+    c.updateArbitration(omitted ? undefined : sample({ state, safety_override: override, error_code: error, reason }, statusAge),
+      sample({ speed_mps: speed, driving_mode: mode, steering_percentage: steering }, chassisAge), wall, omitted)
+  }
+  const immediate = async (action) => {
+    const count = f.publishedCommands.length
+    const published = deferred()
+    const publish = f.connection.publish
+    f.connection.publish = async body => {
+      await publish(body)
+      published.resolve()
+    }
+    try {
+      assert.ok(action())
+      await published.promise
+      await new Promise(resolve => setImmediate(resolve))
+    } finally {
+      f.connection.publish = publish
+    }
+    assert.equal(f.publishedCommands.length, count + 1, 'expected an immediate signed publication without a timer tick')
+    return f.publishedCommands.at(-1)
+  }
+  return { ...f, c, echo, report, immediate }
+}
+
+test('RB needs live standby acknowledgement, video, a fresh emergency and a stationary chassis', async t => {
+  const advance = recoveryClock(t)
+  let video = true
+  const { c, report, echo, publishedCommands } = await recoverySession(t, () => video)
+  report('EMERGENCY')
+  assert.equal(c.requestGuardianReset(), false)
+  await echo()
+  video = false
+  assert.equal(c.requestGuardianReset(), false)
+  video = true
+  for (const speed of [-0.1, 0.1, 0]) {
+    report('EMERGENCY', { speed, override: 'SAFETY_OVERRIDE_SOFT_STOP' })
+    assert.equal(c.canResetGuardian, true)
+    assert.equal(c.canRequestTakeover, false)
+  }
+  for (const bad of [
+    { speed: 0.1001 }, { speed: -0.1001 }, { speed: null }, { speed: NaN },
+    { chassisAge: 500 }, { statusAge: 500 }, { chassisAge: -1 }, { statusAge: -1 },
+    { override: 'SAFETY_OVERRIDE_NONE' }, { override: null },
+  ]) {
+    advance(1)
+    report('EMERGENCY', bad)
+    assert.equal(c.requestGuardianReset(), false, JSON.stringify(bad))
+  }
+  report('AUTO')
+  assert.equal(c.requestGuardianReset(), false)
+  report('EMERGENCY', { override: 'SAFETY_OVERRIDE_NONE' })
+  assert.match(c.recoveryMessage, /等待 Guardian 确认/)
+  report('EMERGENCY')
+  advance(250)
+  await echo()
+  advance(250)
+  await echo()
+  report(undefined, { omitted: true })
+  assert.equal(c.requestGuardianReset(), false)
+  assert.match(c.recoveryMessage, /过期/)
+  assert.ok(publishedCommands.every(cmd => cmd.brake === 0))
+})
+
+for (const result of ['MANUAL', 'AUTO', 'REMOTE']) {
+  test(`RB waits for both a new neutral ACK and fresh Guardian ${result} without issuing takeover`, async t => {
+    const advance = recoveryClock(t)
+    const { c, accept, feedback, echo, report, immediate, publishedCommands } = await recoverySession(t)
+    await echo()
+    report('EMERGENCY', { speed: -0.1 })
+    await c.tick()
+    const prior = feedback()
+    advance(10)
+    assert.deepEqual(await immediate(() => c.requestGuardianReset()), controlProtocol.neutralCommand)
+    assert.equal(c.requestGuardianReset(), false)
+    assert.equal(c.requestTakeover(), undefined)
+    accept(prior)
+    report(result, { statusAge: 10 })
+    accept()
+    assert.match(c.recoveryMessage, /等待/)
+    assert.equal(c.handheldReady, false)
+    advance(50)
+    await echo()
+    if (result === 'REMOTE') {
+      report(result, { mode: 'COMPLETE_MANUAL' })
+      assert.equal(c.handheldReady, false)
+      report(undefined, { omitted: true })
+      assert.equal(c.handheldReady, false)
+    }
+    report(result, { mode: result === 'MANUAL' ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE' })
+    assert.equal(c.handheldReady, result === 'REMOTE')
+    assert.equal(c.canRequestTakeover, result !== 'REMOTE')
+    assert.equal(c.canResetGuardian, false)
+    assert.match(c.recoveryMessage, result === 'REMOTE' ? /REMOTE.*回中/ : /^急停已解除，按 X 请求接管$/)
+    await echo()
+    for (const cmd of publishedCommands) assert.deepEqual(cmd, controlProtocol.neutralCommand)
+  })
+}
+
+test('persistent emergency allows another eligible RB at three seconds, while stale feedback cannot confirm', async t => {
+  const advance = recoveryClock(t)
+  const { c, echo, report, immediate, accept } = await recoverySession(t)
+  await echo()
+  report('EMERGENCY')
+  await immediate(() => c.requestGuardianReset())
+  accept()
+  for (let i = 1; i < 60; i++) {
+    advance(50)
+    if (i < 45) report('EMERGENCY')
+    await echo()
+    assert.equal(c.canResetGuardian, false)
+    assert.equal(c.handheldReady, false)
+  }
+  assert.match(c.recoveryMessage, /等待新的/)
+  advance(49)
+  report('EMERGENCY')
+  assert.equal(c.canResetGuardian, false)
+  advance(1)
+  await echo()
+  assert.match(c.recoveryMessage, /3 秒.*重试/)
+  assert.deepEqual(await immediate(() => c.requestGuardianReset()), controlProtocol.neutralCommand)
+  advance(1)
+  report('AUTO')
+  assert.equal(c.canRequestTakeover, false)
+  accept()
+  assert.equal(c.canRequestTakeover, true)
+})
+
+test('X aligns steering and holds 20% brake, even a rejected takeover permanently excludes standby reset', async t => {
+  const advance = recoveryClock(t)
+  const { c, echo, report, immediate, accept, publishedCommands } = await recoverySession(t)
+  report('MANUAL', { mode: 'COMPLETE_MANUAL' })
+  assert.equal(c.requestTakeover(), undefined)
+  await echo()
+  for (const mode of ['EMERGENCY_MODE', null, 'UNKNOWN']) {
+    report('MANUAL', { error: 'DRIVER_INTERVENTION', mode })
+    assert.equal(c.requestTakeover(), undefined)
+  }
+  report('MANUAL', { error: 'DRIVER_INTERVENTION', mode: 'COMPLETE_MANUAL' })
+  assert.equal(c.canRequestTakeover, true)
+  report('AUTO', { steering: 13.7 })
+  assert.deepEqual(await immediate(() => c.requestTakeover()), { steering: -14, brake: 20, throttle: 0, direction: 0 })
+  accept()
+  advance(50)
+  await echo()
+  assert.deepEqual(publishedCommands.at(-1), { steering: -14, brake: 20, throttle: 0, direction: 0, service_brake: true })
+  report('MANUAL')
+  report('EMERGENCY')
+  assert.equal(c.requestGuardianReset(), false)
+  assert.match(c.recoveryMessage, /START.*无法通过 RB/)
+  assert.equal(c.handheldReady, false)
+})
+
+test('signed control loss matrix cuts acceleration at 300 ms and requires safe ACK plus fresh authority before rearming', async t => {
+  const advance = recoveryClock(t)
+  const motion = { steering: -11, throttle: 45, brake: 0, direction: 1 }
+  for (const gap of [100, 250, 299, 300, 500, 800, 1400, 1499, 1500]) {
+    const { c, echo, report, accept, publishedCommands } = await recoverySession(t)
+    await echo()
+    report('REMOTE')
+    c.setCommand(motion)
+    await echo()
+    for (let elapsed = 0; elapsed < gap;) {
+      const step = Math.min(50, gap - elapsed)
+      advance(step)
+      elapsed += step
+      await c.tick()
+      if (elapsed < 300) assert.deepEqual(publishedCommands.at(-1), motion)
+      else if (elapsed < 1500) {
+        assert.equal(c.inputSuspended, true)
+        assert.deepEqual(publishedCommands.at(-1), { steering: -11, throttle: 0, brake: 25, direction: 0, service_brake: true })
+        c.setCommand(motion)
+      }
+    }
+    accept()
+    if (gap === 1500) {
+      assert.equal(c.state, 'locked')
+      assert.equal(c.handheldReady, false)
+    } else {
+      assert.equal(c.state, 'ready', String(gap))
+      assert.equal(c.inputSuspended, false)
+      assert.equal(c.handheldReady, gap < 300)
+      if (gap >= 300) {
+        report('REMOTE', { statusAge: gap - 299 })
+        assert.equal(c.handheldReady, false, 'pre-pause authority cannot rearm')
+        report('REMOTE')
+        assert.equal(c.handheldReady, true)
+        await echo()
+        assert.equal(publishedCommands.at(-1).throttle, 0)
+      }
+    }
+    await c.release()
+  }
+})
+
+test('Guardian hold disarms motion and repeated pre-pause samples cannot rearm after a safe ACK', async t => {
+  const advance = recoveryClock(t)
+  const { c, echo, report, publishedCommands } = await recoverySession(t)
+  await echo()
+  report('REMOTE')
+  c.setCommand({ steering: -11, throttle: 45, brake: 0, direction: 1 })
+  await echo()
+  advance(10)
+  report('REMOTE', { reason: 'remote_paused_hold' })
+  assert.equal(c.inputSuspended, true)
+  await echo()
+  assert.equal(publishedCommands.at(-1).throttle, 0)
+  assert.equal(c.inputSuspended, false)
+  report('REMOTE')
+  assert.equal(c.handheldReady, false, 'same millisecond as pause')
+  advance(10)
+  report('REMOTE', { chassisAge: 10 })
+  assert.equal(c.handheldReady, false, 'duplicated chassis')
+  report('REMOTE')
+  assert.equal(c.handheldReady, true)
+  await echo()
+  assert.equal(publishedCommands.at(-1).throttle, 0)
+})
+
+test('video expiring while signing supersedes propulsion, preserves the brake hold and allows B', async t => {
+  recoveryClock(t)
+  let video = true
+  const { c, echo, report, publishedCommands } = await recoverySession(t, () => video)
+  await echo()
+  report('REMOTE')
+  const sign = crypto.subtle.sign.bind(crypto.subtle)
+  t.mock.method(crypto.subtle, 'sign', async (...args) => {
+    const signature = await sign(...args)
+    video = false
+    return signature
+  })
+  c.setCommand({ steering: -11, throttle: 45, brake: 0, direction: 1 })
+  await c.tick()
+  assert.equal(publishedCommands.length, 1)
+  assert.equal(c.handheldReady, false)
+  await echo()
+  assert.equal(c.state, 'ready')
+  assert.deepEqual(publishedCommands.at(-1), { steering: -11, throttle: 0, brake: 20, direction: 0, service_brake: true })
+  const stop = { ...controlProtocol.neutralCommand, brake: 100 }
+  c.setCommand(stop)
+  await echo()
+  assert.deepEqual(publishedCommands.at(-1), stop)
+})
+
+test('a transient publish failure can recover at 1400 ms, repeated failures never extend the 1500 ms cutoff', async t => {
+  const advance = recoveryClock(t)
+  for (const gap of [1400, 1500]) {
+    const { c, echo, report, connection, publishedCommands } = await recoverySession(t)
+    await echo()
+    report('REMOTE')
+    const publish = connection.publish
+    connection.publish = async () => { throw new Error('interrupted') }
+    c.setCommand({ steering: 0, throttle: 30, brake: 0, direction: 1 })
+    for (let elapsed = 50; elapsed < gap; elapsed += 50) {
+      advance(50)
+      await c.tick()
+      assert.equal(c.inputSuspended, true)
+      assert.equal(c.state, 'ready')
+    }
+    connection.publish = publish
+    advance(50)
+    await echo()
+    if (gap === 1500) {
+      assert.equal(c.state, 'locked')
+      assert.equal(publishedCommands.length, 1)
+    } else {
+      assert.equal(c.inputSuspended, false)
+      assert.equal(c.handheldReady, false)
+      report('REMOTE')
+      assert.equal(c.handheldReady, true)
+      assert.equal(publishedCommands.at(-1).brake, 25)
+    }
+  }
+})
+
+test('PAUSED does not hide a signature rejection or revoked authority', async t => {
+  recoveryClock(t)
+  for (const rejection of ['invalid_signature', 'stale_command', 'replay', 'not_authorized']) {
+    const { c, echo, feedback, accept, calls } = await recoverySession(t)
+    await echo()
+    accept({ ...feedback(), status: 'PAUSED', command: null, last_rejection: rejection })
+    assert.equal(c.state, 'locked')
+    assert.equal(c.error, rejection)
+    assert.ok(calls.includes('disconnect'))
+  }
+})
+
+test('PAUSED, rejected propulsion, old or mismatched feedback cannot rearm, B can preempt a blocked publish', async t => {
+  const advance = recoveryClock(t)
+  const { c, echo, report, accept, feedback, publishedCommands, connection } = await recoverySession(t)
+  await echo()
+  report('REMOTE')
+  await c.tick()
+  const late = feedback()
+  accept({ ...late, accepted_sequence: 1, status: 'PAUSED', command: null, last_rejection: 'recovery_requires_neutral' })
+  assert.equal(c.inputSuspended, true)
+  accept(late)
+  assert.equal(c.inputSuspended, true)
+  report('REMOTE')
+  await c.tick()
+  accept({ ...feedback(), command: controlProtocol.neutralCommand })
+  assert.equal(c.inputSuspended, true)
+  await c.tick()
+  advance(300)
+  accept()
+  assert.equal(c.inputSuspended, true)
+  const started = deferred(), wait = deferred()
+  const publish = connection.publish
+  connection.publish = async body => {
+    await publish(body)
+    if (publishedCommands.at(-1).brake !== 100) {
+      started.resolve()
+      await wait.promise
+    }
+  }
+  const blocked = c.tick()
+  await started.promise
+  const stop = { ...controlProtocol.neutralCommand, brake: 100 }
+  c.setCommand(stop)
+  await c.tick()
+  assert.deepEqual(publishedCommands.at(-1), stop)
+  accept()
+  wait.resolve()
+  await blocked
+  report('EMERGENCY')
+  assert.match(c.recoveryMessage, /START.*无法通过 RB/)
+  assert.equal(c.requestGuardianReset(), false)
+  c.setCommand(controlProtocol.neutralCommand)
+  await echo()
+  assert.deepEqual(publishedCommands.at(-1), stop)
+})
 
 test('neutral release waits for an all-zero revision after in-flight motion', async () => {
   const f = controllerFixture()
@@ -1453,11 +1807,14 @@ test('camera hook separates transport and fresh frames and ignores old Room even
   }
 })
 
-test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps server timing_policy', async () => {
+test('control tick, pause and terminal budgets follow the vehicle watchdog and clamp server timing_policy', async () => {
   const { resolveControlTiming } = await loadBundle('control-timing')
-  assert.ok(CONTROL_TIMING.tickMs < 300)
-  assert.ok(300 < CONTROL_TIMING.rtcReconnectGraceMs)
-  assert.ok(CONTROL_TIMING.rtcReconnectGraceMs < 1500)
+  assert.equal(CONTROL_TIMING.tickMs, 50)
+  assert.equal(CONTROL_TIMING.pauseMs, 300)
+  for (const key of ['lockMs', 'rtcReconnectGraceMs', 'ackBudgetMs', 'feedbackTimeoutMs']) {
+    assert.equal(CONTROL_TIMING[key], 1500)
+    assert.equal(resolveControlTiming()[key], 1500)
+  }
   assert.ok(1500 < CONTROL_TIMING.mediaPauseGraceMs)
 
   const custom = resolveControlTiming({
@@ -1471,6 +1828,8 @@ test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps serve
   })
   assert.deepEqual(custom, {
     tickMs: 40,
+    pauseMs: 250,
+    lockMs: 1400,
     ackBudgetMs: 500,
     feedbackTimeoutMs: 900,
     rtcReconnectGraceMs: 1100,
@@ -1485,7 +1844,9 @@ test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps serve
   })
   assert.equal(clamped.tickMs, 20)
   assert.equal(clamped.mediaPauseGraceMs, 10_000)
-  assert.ok(clamped.rtcReconnectGraceMs < 3000)
+  assert.equal(clamped.pauseMs, 300)
+  assert.equal(clamped.lockMs, 1500)
+  assert.equal(clamped.rtcReconnectGraceMs, 1500)
 })
 
 test('video loss fences v2 control and restored frames cannot rearm the session', async () => {
@@ -1604,7 +1965,7 @@ test('release during in-flight connection cannot leave a connected controller be
   assert.equal(f.controller.state, 'closed')
 })
 
-test('stale feedback and stalled publication latch control off without queuing commands', async (context) => {
+test('stalled publication suspends input at 300 ms and locks at 1500 ms without queuing commands', async (context) => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
   const f = controllerFixture()
@@ -1619,6 +1980,11 @@ test('stale feedback and stalled publication latch control off without queuing c
   const sending = f.controller.tick()
   while (!publishing) await new Promise((resolve) => setImmediate(resolve))
   now += 300
+  await f.controller.tick()
+  assert.equal(f.controller.state, 'ready')
+  assert.equal(f.controller.inputSuspended, true)
+  f.accept()
+  now += 1200
   await f.controller.tick()
   assert.equal(f.controller.state, 'locked')
   assert.match(f.controller.error, /stalled/)
@@ -1704,7 +2070,7 @@ test('repeated identical input samples do not cancel an in-flight signature', as
   await f.controller.release()
 })
 
-test('sign completion enforces the exact send deadline without an intervening tick', async context => {
+test('sign completion discards stale intent at the exact pause deadline without an intervening tick', async context => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
   const sign = crypto.subtle.sign.bind(crypto.subtle)
@@ -1714,18 +2080,16 @@ test('sign completion enforces the exact send deadline without an intervening ti
     now += delay
     return signature
   })
-  for (delay of [CONTROL_TIMING.sendBudgetMs - 1, CONTROL_TIMING.sendBudgetMs, CONTROL_TIMING.sendBudgetMs + 50]) {
+  for (delay of [299, 300, 350, 1499, 1500]) {
     const f = controllerFixture()
     try {
       await f.controller.acquire()
       f.accept()
       await f.controller.tick()
-      assert.equal(f.calls.includes('publish'), delay < CONTROL_TIMING.sendBudgetMs)
-      assert.equal(f.controller.state, delay < CONTROL_TIMING.sendBudgetMs ? 'ready' : 'locked')
-      if (delay >= CONTROL_TIMING.sendBudgetMs) {
-        assert.match(f.controller.error, /stalled/)
-        assert.ok(f.calls.includes('disconnect'))
-      }
+      assert.equal(f.calls.includes('publish'), delay < 300)
+      assert.equal(f.controller.state, delay < 1500 ? 'ready' : 'locked')
+      if (delay < 1500) assert.equal(f.controller.inputSuspended, delay >= 300)
+      else assert.ok(f.calls.includes('disconnect'))
     } finally { await f.controller.release() }
   }
 })
@@ -1757,7 +2121,12 @@ test('late publication completion locks and disconnects before a timer gets to r
   context.mock.method(performance, 'now', () => now)
   const f = controllerFixture()
   const publish = f.connection.publish
-  f.connection.publish = async body => { await publish(body); now += CONTROL_TIMING.sendBudgetMs }
+  f.connection.publish = async body => {
+    await publish(body)
+    now += 250
+    f.accept()
+    now += CONTROL_TIMING.lockMs - 250
+  }
   try {
     await f.controller.acquire()
     f.accept()
@@ -1923,24 +2292,25 @@ test('controller retries transient renewal failures before lease deadline and lo
   const accept = () => controller.acceptFeedback('vehicle-car-test', true, new TextEncoder().encode(JSON.stringify({
     version: 2, type: 'control.feedback', vehicle_id: 'car-test', session_id: session.session_id,
     receiver_instance_id: 'a'.repeat(32), revision: 1, accepted_sequence: publishedSeq,
-    status: 'READY', reason: 'awaiting_command', last_rejection: '', simulation: true, command: null,
+    status: publishedSeq ? 'APPLIED' : 'READY', reason: publishedSeq ? 'cyber_published' : 'awaiting_command',
+    last_rejection: '', simulation: true, command: publishedSeq ? controlProtocol.neutralCommand : null,
   })))
-  const advanceWithFeedback = (ms) => {
-    for (let elapsed = 0; elapsed < ms; elapsed += 500) {
-      const step = Math.min(500, ms - elapsed)
+  const advanceWithFeedback = async (ms) => {
+    for (let elapsed = 0; elapsed < ms; elapsed += 250) {
+      const step = Math.min(250, ms - elapsed)
       now += step
+      await controller.tick()
       accept()
     }
   }
   try {
     await controller.acquire()
     accept()
-    advanceWithFeedback(5_000)
-    await controller.tick()
+    await advanceWithFeedback(5_000)
     await flush()
     assert.equal(renewCalls, 1)
     assert.equal(controller.state, 'ready', 'transient 503 renewal error must retry before deadline')
-    advanceWithFeedback(500)
+    await advanceWithFeedback(500)
     context.mock.timers.tick(500)
     await flush()
     assert.equal(renewCalls, 2)
@@ -1948,8 +2318,7 @@ test('controller retries transient renewal failures before lease deadline and lo
     assert.equal(controller.diagnostics.findLast(event => event.event === 'renew')?.event, 'renew')
 
     mode = 'terminal-409'
-    advanceWithFeedback(5_000)
-    await controller.tick()
+    await advanceWithFeedback(5_000)
     await flush()
     assert.equal(renewCalls, 3)
     assert.equal(controller.state, 'locked', '409 must fail closed without retrying')
@@ -1996,7 +2365,7 @@ test('controller retries transient renewal failures before lease deadline and lo
 test('video pause selects the command from current session arbitration and preserves emergency stop', async context => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
-  const f = controllerFixture(10000, 0, { feedback_timeout_ms: 1600 })
+  const f = controllerFixture()
   const c = f.controller
   const hold = { steering: -14, throttle: 0, brake: 20, direction: 0 }
   const standby = controlProtocol.neutralCommand
@@ -2018,7 +2387,10 @@ test('video pause selects the command from current session arbitration and prese
     expectPause('standby', standby)
     report('REMOTE', 'COMPLETE_AUTO_DRIVE')
     expectPause('remote_brake_20', hold)
-    now += 1599
+    now += 250
+    await c.tick()
+    f.accept()
+    now += 249
     report(undefined, 'COMPLETE_AUTO_DRIVE', 6)
     expectPause('remote_brake_20', { ...hold, steering: -6 })
     now++
@@ -2027,7 +2399,7 @@ test('video pause selects the command from current session arbitration and prese
     for (const args of [
       [undefined, 'COMPLETE_MANUAL'], ['REMOTE', undefined], ['REMOTE', 'AUTO_STEER_ONLY'],
       ['AUTO', 'COMPLETE_AUTO_DRIVE'], ['EMERGENCY', 'COMPLETE_AUTO_DRIVE'],
-      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1600], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1600],
+      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 500], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 500],
       ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 0, 'SAFETY_OVERRIDE_HARD_ESTOP'],
     ]) {
       report('REMOTE', 'COMPLETE_REMOTE_DRIVE')
@@ -2095,7 +2467,7 @@ for (const first of ['tick', 'reconnected']) {
   })
 }
 
-test('rtcReconnecting holds control session across transient <1.2s ICE reconnect and locks on timeout', async context => {
+test('RTC reconnect keeps the ACK fence until a new safe command is confirmed and never rebases deadlines', async context => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
   const f = controllerFixture()
@@ -2118,15 +2490,21 @@ test('rtcReconnecting holds control session across transient <1.2s ICE reconnect
     f.controller.setRtcReconnecting(false)
     f.accept()
     assert.equal(f.controller.state, 'ready')
+    assert.equal(f.controller.inputSuspended, true)
     await f.controller.tick()
     assert.equal(f.controller.state, 'ready')
     assert.deepEqual(f.publishedCommands.at(-1), { steering: 0, throttle: 0, brake: 0, direction: 0 })
     now += 100
     f.accept()
+    assert.equal(f.controller.inputSuspended, false)
     f.controller.setRtcReconnecting(true)
     now += 1200
     await f.controller.tick()
+    assert.equal(f.controller.state, 'ready')
+    now += 200
+    await f.controller.tick()
     assert.equal(f.controller.state, 'locked')
+    assert.equal(f.controller.diagnostics.at(-1).fault_code, 'ack_timeout')
   } finally { await f.controller.release() }
 })
 

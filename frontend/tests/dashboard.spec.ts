@@ -674,7 +674,7 @@ async function installTestRoom(page: Page, entry: string) {
   await page.route('**/main.js', route => route.fulfill({ contentType: 'text/javascript', body: script.outputFiles[0].text }))
 }
 
-test('control telemetry with no reported gear retains measured pedals until the sample expires', async ({ page }) => {
+async function openControlFixture(page: Page, guardian = false) {
   await installTestRoom(page, 'tests/camera-fixture.tsx')
   const now = Date.now()
   const session = '00000000-0000-4000-8000-000000000002'
@@ -685,12 +685,118 @@ test('control telemetry with no reported gear retains measured pedals until the 
       session_id: session, vehicle_id: 'sim-001', protocol_version: 2, status: 'ACTIVE',
       client_instance_id: route.request().postDataJSON().client_instance_id, sender_identity: 'control-' + session,
     },
-    renew_after_ms: 10_000, server_time_ms: now, token: 'local-fixture',
+    renew_after_ms: 10_000, server_time_ms: guardian ? undefined : now, token: 'local-fixture',
   } }))
-  await page.goto('/?control-fixture', { waitUntil: 'domcontentloaded' })
+  await page.goto(guardian ? '/?control-fixture&guardian' : '/?control-fixture', { waitUntil: 'domcontentloaded' })
   await expect(page.locator('video[data-attaches="1"]')).toHaveCount(3)
   await page.clock.runFor(250)
   await expect(page.getByText('正在出帧', { exact: true })).toHaveCount(3)
+  return { session, now }
+}
+
+test('controller RT, RB, X and B use the dashboard gates and require recentering after PAUSED', async ({ page }) => {
+  await page.addInitScript(() => {
+    const pad = { index: 0, id: 'test-pad', connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 16 }, () => ({ pressed: false, value: 0 })) }
+    Object.defineProperty(navigator, 'getGamepads', { value: () => [pad] })
+    window.addEventListener('test-pad', event => {
+      const { button, axis } = (event as CustomEvent).detail
+      pad.axes[3] = axis
+      pad.buttons.forEach((b, i) => { b.pressed = i === button; b.value = Number(b.pressed) })
+    })
+  })
+  const { session } = await openControlFixture(page, true)
+  const pad = async (button = -1, axis = 0, ms = 35) => {
+    await page.evaluate(detail => window.dispatchEvent(new CustomEvent('test-pad', { detail })), { button, axis })
+    await page.clock.runFor(ms)
+  }
+  const reset = page.getByRole('button', { name: '解除急停（RB）' })
+  const takeover = page.getByRole('button', { name: '请求接管（X）' })
+  const recovery = page.getByTestId('guardian-recovery')
+  await expect(reset).toBeDisabled()
+  await expect(takeover).toBeDisabled()
+  await pad(7)
+  await expect(page.locator('body')).toHaveAttribute('data-test-room', 'connected')
+  await page.evaluate(session => {
+    const base = { version: 2, type: 'control.feedback', vehicle_id: 'sim-001', session_id: session,
+      receiver_instance_id: 'a'.repeat(32), revision: 1, simulation: true, last_rejection: '' }
+    let sequence = 0
+    let takeovers = 0
+    function feedback(status: string, reason: string, command: unknown = null) {
+      window.dispatchEvent(new CustomEvent('test-control-feedback', { detail: {
+        ...base, accepted_sequence: sequence, command, status, reason,
+      } }))
+    }
+    window.addEventListener('test-control-published', event => {
+      const packet = (event as CustomEvent).detail
+      sequence = packet.sequence
+      const c = packet.command
+      if (c.brake === 20 && !c.service_brake) takeovers++
+      document.body.dataset.takeovers = String(takeovers)
+      feedback('APPLIED', 'cyber_published', c)
+    })
+    window.addEventListener('test-pause', () => feedback('PAUSED', 'command_paused'))
+    feedback('READY', 'awaiting_command_gear_v1')
+  }, session)
+  const report = async (state: string, speed = 0) => page.evaluate(({ state, speed }) => {
+    const stamp = { age_ms: 0, source_timestamp_ms: Date.now() }
+    const emergency = state === 'EMERGENCY'
+    window.dispatchEvent(new CustomEvent('test-vehicle-state', { detail: {
+      type: 'vehicle.state', telemetry: { vehicle_id: 'sim-001', published_at_ms: Date.now(), chassis: { ...stamp, message: {
+        driving_mode: 'COMPLETE_AUTO_DRIVE', speed_mps: speed, steering_percentage: 12, gear_location: 'GEAR_DRIVE',
+      } } }, sources: { vehicle_status: { ...stamp, message: { state,
+        safety_override: emergency ? 'SAFETY_OVERRIDE_HARD_ESTOP' : 'SAFETY_OVERRIDE_NONE',
+        error_code: emergency ? 'REMOTE_CMD_TIMEOUT' : 'ERROR_NONE',
+        reason: emergency ? 'remote_cmd_timeout' : 'confirmed',
+      } } },
+    } }))
+  }, { state, speed })
+  const command = page.getByTestId('control-feedback')
+  await pad(-1, 0, 75)
+  await expect(command).toHaveAttribute('data-sequence', /[1-9]/)
+  await report('EMERGENCY', 0.11)
+  await expect(page.getByTestId('vehicle-arbitration-status')).toContainText(/EMERGENCY.*HARD_ESTOP.*REMOTE_CMD_TIMEOUT.*remote_cmd_timeout/)
+  await expect(reset).toBeDisabled()
+  await report('EMERGENCY', 0.1)
+  await expect(reset).toBeEnabled()
+  await pad(5)
+  await expect(reset).toBeDisabled()
+  await expect(recovery).toContainText('等待 Guardian 确认')
+  await expect(command).toHaveAttribute('data-command', /"throttle":0,"brake":0/)
+  await report('AUTO')
+  await expect(recovery).toHaveText('急停已解除，按 X 请求接管')
+  await expect(takeover).toBeEnabled()
+  await expect(page.locator('body')).toHaveAttribute('data-takeovers', '0')
+  await pad()
+  await pad(2, 0, 110)
+  await expect(page.locator('body')).toHaveAttribute('data-takeovers', '1')
+  await expect(command).toHaveAttribute('data-command', /"steering":-12,"throttle":0,"brake":20/)
+  await report('REMOTE')
+  await pad(-1, -1)
+  await expect(page.locator('.control-dock')).toContainText('手柄输入待命')
+  await pad()
+  await pad(-1, -1)
+  await expect(command).toHaveAttribute('data-command', /"throttle":100/)
+  await page.evaluate(() => window.dispatchEvent(new Event('test-pause')))
+  await expect(recovery).toContainText('输入已暂停')
+  await page.clock.runFor(65)
+  await report('REMOTE')
+  await pad(-1, -1)
+  await expect(command).toHaveAttribute('data-command', /"throttle":0/)
+  await expect(page.locator('.control-dock')).toContainText('手柄输入待命')
+  await pad()
+  await expect(page.locator('.control-dock')).toContainText('手柄输入就绪')
+  await page.evaluate(() => window.dispatchEvent(new Event('test-pause')))
+  await pad(1)
+  await expect(command).toHaveAttribute('data-command', /"brake":100/)
+  await report('EMERGENCY')
+  await expect(recovery).toContainText(/START.*无法通过 RB/)
+  await expect(reset).toBeDisabled()
+  await checkWidth(page)
+})
+
+test('control telemetry with no reported gear retains measured pedals until the sample expires', async ({ page }) => {
+  const { now } = await openControlFixture(page)
   await page.getByRole('button', { name: '申请控制权' }).click()
   await expect(page.locator('body')).toHaveAttribute('data-test-room', 'connected')
   await page.getByRole('button', { name: '全屏查看' }).click()
