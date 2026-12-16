@@ -1470,6 +1470,18 @@ test('camera hook separates transport and fresh frames and ignores old Room even
 
 test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps server timing_policy', async () => {
   const { resolveControlTiming } = await loadBundle('control-timing')
+  assert.deepEqual(resolveControlTiming(), {
+    tickMs: 50,
+    ackBudgetMs: 1500,
+    feedbackTimeoutMs: 1500,
+    rtcReconnectGraceMs: 1200,
+    mediaPauseGraceMs: 5000,
+  })
+  assert.equal(CONTROL_TIMING.sendBudgetMs, 255)
+  assert.equal(CONTROL_TIMING.initialFeedbackTimeoutMs, 5000)
+  const legacy = resolveControlTiming({ ack_budget_ms: 600, feedback_timeout_ms: 1000 })
+  assert.equal(legacy.ackBudgetMs, 600)
+  assert.equal(legacy.feedbackTimeoutMs, 1000)
   assert.ok(CONTROL_TIMING.tickMs < 300)
   assert.ok(300 < CONTROL_TIMING.rtcReconnectGraceMs)
   assert.ok(CONTROL_TIMING.rtcReconnectGraceMs < 1500)
@@ -1838,6 +1850,42 @@ function latencyClock(t) {
   return ms => { now += ms }
 }
 
+test('the oldest unacknowledged command reaches its deadline at 1500 ms despite fresh feedback', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture()
+  const c = f.controller
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  await c.tick()
+  advance(1499)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.equal(c.state, 'ready')
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1499, overdue: false })
+  advance(1)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1500, overdue: true })
+  f.accept()
+  assert.equal(c.state, 'locked', 'an ACK at the deadline cannot revive a pending command')
+  assert.equal(c.diagnostics.at(-1).fault_code, 'ack_timeout')
+})
+
+test('the ongoing feedback deadline uses 1500 ms even with no pending commands', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture()
+  const c = f.controller
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  advance(1499)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1499, overdue: false })
+  advance(1)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1500, overdue: true })
+  await c.tick()
+  assert.equal(c.state, 'locked')
+  assert.equal(c.diagnostics.at(-1).fault_code, 'authority_or_feedback_timeout')
+  assert.ok(!f.calls.includes('publish'))
+})
+
 test('control latency only reads the active 1.1.4 clocks and repeated feedback cannot hide pending ACKs', async t => {
   const advance = latencyClock(t)
   const f = controllerFixture(10000, 0, { ack_budget_ms: 500 })
@@ -1891,22 +1939,22 @@ test('first feedback latency matches the strict 1.1.4 deadline and clears on rel
 
 test('control latency respects the feedback budget and reconnect grace without resetting either clock', async t => {
   const advance = latencyClock(t)
-  const f = controllerFixture(10000, 0, { feedback_timeout_ms: 700, rtc_reconnect_grace_ms: 900 })
+  const f = controllerFixture(10000, 0, { ack_budget_ms: 600, feedback_timeout_ms: 700, rtc_reconnect_grace_ms: 900 })
   const c = f.controller
   const read = () => c.messageLatency(performance.now())
   t.after(() => c.release())
   await c.acquire()
   f.accept()
-  advance(700)
-  assert.deepEqual(read(), { ageMs: 700, overdue: false })
+  advance(699)
+  assert.deepEqual(read(), { ageMs: 699, overdue: false })
   advance(1)
-  assert.deepEqual(read(), { ageMs: 701, overdue: true })
+  assert.deepEqual(read(), { ageMs: 700, overdue: true })
   assert.equal(c.state, 'ready')
   c.setRtcReconnecting(true)
   advance(899)
-  assert.deepEqual(read(), { ageMs: 1600, overdue: false })
+  assert.deepEqual(read(), { ageMs: 1599, overdue: false })
   advance(1)
-  assert.deepEqual(read(), { ageMs: 1601, overdue: true })
+  assert.deepEqual(read(), { ageMs: 1600, overdue: true })
   await c.tick()
   assert.equal(c.state, 'locked')
   assert.match(c.error, /RTC reconnection timed out/)
@@ -2114,7 +2162,8 @@ test('video pause selects the command from current session arbitration and prese
     expectPause('standby', standby)
     report('REMOTE', 'COMPLETE_AUTO_DRIVE')
     expectPause('remote_brake_20', hold)
-    now += 1599
+    // A longer feedback policy cannot extend an existing REMOTE confirmation.
+    now += 999
     report(undefined, 'COMPLETE_AUTO_DRIVE', 6)
     expectPause('remote_brake_20', { ...hold, steering: -6 })
     now++
@@ -2123,7 +2172,7 @@ test('video pause selects the command from current session arbitration and prese
     for (const args of [
       [undefined, 'COMPLETE_MANUAL'], ['REMOTE', undefined], ['REMOTE', 'AUTO_STEER_ONLY'],
       ['AUTO', 'COMPLETE_AUTO_DRIVE'], ['EMERGENCY', 'COMPLETE_AUTO_DRIVE'],
-      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1600], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1600],
+      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1000], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1000],
       ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 0, 'SAFETY_OVERRIDE_HARD_ESTOP'],
     ]) {
       report('REMOTE', 'COMPLETE_REMOTE_DRIVE')

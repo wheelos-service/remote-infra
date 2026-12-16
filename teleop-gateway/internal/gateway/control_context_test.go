@@ -52,11 +52,19 @@ func TestDeviceControlContextAndSimulationFence(t *testing.T) {
 	if acquired.ServerTimeMS <= 0 {
 		t.Fatalf("acquire response missing server_time_ms: %+v", acquired)
 	}
-	if acquired.TimingPolicy == nil ||
-		acquired.TimingPolicy.ControlTickMS >= acquired.TimingPolicy.WatchdogPauseMS ||
-		acquired.TimingPolicy.WatchdogPauseMS >= acquired.TimingPolicy.RTCReconnectGraceMS ||
-		acquired.TimingPolicy.RTCReconnectGraceMS >= acquired.TimingPolicy.WatchdogLockMS {
-		t.Fatalf("acquire timing_policy violated ordering invariants: %+v", acquired.TimingPolicy)
+	wantPolicy := ControlTimingPolicy{
+		ControlTickMS: 50, WatchdogPauseMS: 300, WatchdogLockMS: 1500,
+		RTCReconnectGraceMS: 1200, ACKBudgetMS: 1500, FeedbackTimeoutMS: 1500,
+		MediaPauseGraceMS: 5000, ContextTTLMS: 5000,
+	}
+	if acquired.TimingPolicy == nil || *acquired.TimingPolicy != wantPolicy {
+		t.Fatalf("unexpected acquire timing policy: %+v", acquired.TimingPolicy)
+	}
+	renewed := f.request(t, "POST", "/api/control/"+acquired.Session.SessionID+"/renew", "controller", "{}", 200)
+	var renewal controlSessionResponse
+	if json.Unmarshal(renewed.Body.Bytes(), &renewal) != nil ||
+		renewal.TimingPolicy == nil || *renewal.TimingPolicy != wantPolicy {
+		t.Fatalf("renewal changed watchdog budgets: %+v", renewal.TimingPolicy)
 	}
 	parts := strings.Split(acquired.Token, ".")
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
@@ -76,7 +84,7 @@ func TestDeviceControlContextAndSimulationFence(t *testing.T) {
 	if json.Unmarshal(result.Body.Bytes(), &context) != nil || context.State != "ACTIVE" ||
 		context.TTLMS <= 0 || context.Revision != 1 || context.Session == nil ||
 		context.Session.ClientInstanceID != "browser-test" || context.TimingPolicy == nil ||
-		context.TimingPolicy.WatchdogLockMS != 1500 {
+		*context.TimingPolicy != wantPolicy {
 		t.Fatal("invalid active context", result.Body.String())
 	}
 	ack := fmt.Sprintf(`{"session_id":%q,"revision":1}`, acquired.Session.SessionID)

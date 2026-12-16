@@ -76,8 +76,8 @@ func defaultControlTimingPolicy() ControlTimingPolicy {
 		WatchdogLockMS:      lockMS,
 		RTCReconnectGraceMS: lockMS - pauseMS,
 		MediaPauseGraceMS:   mediaGraceMS,
-		ACKBudgetMS:         pauseMS * 2,
-		FeedbackTimeoutMS:   pauseMS*3 + tickMS*2,
+		ACKBudgetMS:         lockMS,
+		FeedbackTimeoutMS:   lockMS,
 		ContextTTLMS:        contextTTLMS,
 	}
 }
