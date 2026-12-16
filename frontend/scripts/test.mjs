@@ -1831,6 +1831,87 @@ test('feedback cannot acknowledge a signature that was never dispatched', async 
   } finally { await f.controller.release() }
 })
 
+function latencyClock(t) {
+  let now = 1000
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  return ms => { now += ms }
+}
+
+test('control latency only reads the active 1.1.4 clocks and repeated feedback cannot hide pending ACKs', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture(10000, 0, { ack_budget_ms: 500 })
+  const c = f.controller
+  const read = () => c.messageLatency(performance.now())
+  t.after(() => c.release())
+  assert.equal(read(), undefined)
+  await c.acquire()
+  advance(350)
+  assert.deepEqual(read(), { ageMs: 350, overdue: false }, 'first feedback has its own budget')
+  f.accept()
+  advance(40)
+  assert.deepEqual(read(), { ageMs: 40, overdue: false })
+  await c.tick()
+  advance(30)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.deepEqual(read(), { ageMs: 30, overdue: false }, 'oldest pending dispatch is still outstanding')
+  await c.tick()
+  advance(270)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.deepEqual(read(), { ageMs: 300, overdue: false }, '1.1.4 has no browser pause at 300 ms')
+  f.accept({ ...f.feedback(), accepted_sequence: 1 })
+  assert.deepEqual(read(), { ageMs: 270, overdue: false }, 'partial ACK leaves the second dispatch pending')
+  advance(229)
+  assert.deepEqual(read(), { ageMs: 499, overdue: false })
+  advance(1)
+  const before = c.diagnostics
+  assert.deepEqual(read(), { ageMs: 500, overdue: true })
+  assert.deepEqual(c.diagnostics, before)
+  assert.equal(c.state, 'ready', 'display reads do not run the watchdog')
+  await c.tick()
+  assert.equal(c.diagnostics.at(-1).fault_code, 'ack_timeout')
+  assert.equal(read(), undefined)
+})
+
+test('first feedback latency matches the strict 1.1.4 deadline and clears on release', async t => {
+  const advance = latencyClock(t)
+  const { controller } = controllerFixture()
+  await controller.acquire()
+  advance(CONTROL_TIMING.initialFeedbackTimeoutMs)
+  assert.deepEqual(controller.messageLatency(performance.now()), { ageMs: CONTROL_TIMING.initialFeedbackTimeoutMs, overdue: false })
+  await controller.tick()
+  assert.equal(controller.state, 'connecting')
+  advance(1)
+  assert.deepEqual(controller.messageLatency(performance.now()), { ageMs: CONTROL_TIMING.initialFeedbackTimeoutMs + 1, overdue: true })
+  await controller.tick()
+  assert.equal(controller.diagnostics.at(-1).fault_code, 'authority_or_feedback_timeout')
+  await controller.release()
+  assert.equal(controller.messageLatency(performance.now()), undefined)
+})
+
+test('control latency respects the feedback budget and reconnect grace without resetting either clock', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture(10000, 0, { feedback_timeout_ms: 700, rtc_reconnect_grace_ms: 900 })
+  const c = f.controller
+  const read = () => c.messageLatency(performance.now())
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  advance(700)
+  assert.deepEqual(read(), { ageMs: 700, overdue: false })
+  advance(1)
+  assert.deepEqual(read(), { ageMs: 701, overdue: true })
+  assert.equal(c.state, 'ready')
+  c.setRtcReconnecting(true)
+  advance(899)
+  assert.deepEqual(read(), { ageMs: 1600, overdue: false })
+  advance(1)
+  assert.deepEqual(read(), { ageMs: 1601, overdue: true })
+  await c.tick()
+  assert.equal(c.state, 'locked')
+  assert.match(c.error, /RTC reconnection timed out/)
+})
+
 test('repeated feedback cannot reset dispatch progress and a late ACK cannot revive it', async context => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
@@ -2166,10 +2247,22 @@ test('timely cumulative ACKs retire dispatched commands and record application r
   } finally { await f.controller.release() }
 })
 
-test('ACK during publication is recognized before the publish promise resolves', async () => {
+test('ACK during publication advances progress without hiding the in-flight send age', async t => {
+  const advance = latencyClock(t)
   const f = controllerFixture()
+  const sign = crypto.subtle.sign.bind(crypto.subtle)
+  t.mock.method(crypto.subtle, 'sign', async (...args) => {
+    advance(40)
+    return sign(...args)
+  })
   const publish = f.connection.publish
-  f.connection.publish = async body => { await publish(body); f.accept() }
+  let duringPublish
+  f.connection.publish = async body => {
+    await publish(body)
+    advance(10)
+    f.accept()
+    duringPublish = f.controller.messageLatency(performance.now())
+  }
   try {
     await f.controller.acquire()
     f.accept()
@@ -2177,6 +2270,8 @@ test('ACK during publication is recognized before the publish promise resolves',
     assert.equal(f.controller.state, 'ready')
     assert.equal(f.controller.feedback.accepted_sequence, 1)
     assert.equal(f.controller.diagnostics.at(-1).pending_commands, 0)
+    assert.deepEqual(duringPublish, { ageMs: 50, overdue: false })
+    assert.deepEqual(f.controller.messageLatency(performance.now()), { ageMs: 0, overdue: false }, 'no pending dispatch after the ACK')
   } finally { await f.controller.release() }
 })
 
@@ -3654,6 +3749,22 @@ test('generated-camera bench rejects corrupted, stale, wrong-camera and previous
     assert.equal(captureDeadline(clock, 3200, 250 + gap), 0)
   assert.equal(captureDeadline(clock, 5000, 250), 0)
   assert.equal(captureDeadline(clock, 19000, 16000), 0)
+})
+
+test('camera latency and expiry use the same calibrated capture clock, including drift and clock expiry', async () => {
+  const { captureAgeMs, captureDeadline, MAX_CAPTURE_AGE_MS } = await loadBundle('bench-camera')
+  const clock = { epoch: 1, elapsed_ms: 10000, started: 100, received: 120 }
+  assert.equal(captureAgeMs(clock, 9900, 1100), 1103)
+  assert.equal(MAX_CAPTURE_AGE_MS, 1000)
+  assert.equal(captureDeadline(clock, 9900, 1100), 0, 'a late frame is for display only')
+  const until = captureDeadline(clock, 9900, 600)
+  assert.ok(captureAgeMs(clock, 9900, until - 0.1) < MAX_CAPTURE_AGE_MS)
+  assert.ok(captureAgeMs(clock, 9900, until + 0.1) >= MAX_CAPTURE_AGE_MS)
+  assert.equal(captureDeadline(clock, 9900, until + 0.1), 0)
+  assert.equal(captureAgeMs(clock, 24000, 15101), undefined, 'expired clock')
+  assert.equal(captureAgeMs(clock, 9900, 119), undefined, 'before clock reply')
+  assert.equal(captureAgeMs(clock, 20000, 1100), undefined, 'future capture')
+  assert.equal(captureAgeMs(clock, NaN, 1100), undefined)
 })
 
 test('H.264 capture stamp is camera and epoch bound, and a displayed frame expires', async () => {

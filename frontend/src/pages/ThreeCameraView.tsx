@@ -2,7 +2,7 @@ import { Camera, Expand, Gauge, Maximize, Minimize, PanelsTopLeft, Pause, Play, 
 import React, { useEffect, useRef, useState } from 'react'
 import { Battery } from '../components/VehicleStatus'
 import CameraHud from './CameraHud'
-import type { CameraInstruments } from '../lib/camera-state'
+import type { CameraInstruments, MessageLatency } from '../lib/camera-state'
 import { bindCameraFeed, type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { isSingleFront } from '../lib/camera-view'
 import type { FrontCamera } from '../lib/camera-view'
@@ -12,8 +12,38 @@ export const frontCameras: { name: 'left' | 'center' | 'right'; label: string }[
   { name: 'left', label: '前左' }, { name: 'center', label: '前中' }, { name: 'right', label: '前右' },
 ]
 
-function CameraSlot({ name, label, track, live, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented }: {
+type LatencySources = {
+  camera: (name: typeof frontCameras[number]['name'], now: number) => MessageLatency | undefined
+  control?: (now: number) => MessageLatency | undefined
+}
+
+function FeedLatency({ camera, control }: LatencySources) {
+  // Refresh just this overlay between frames and ACKs, including during stalls.
+  const [, refresh] = useState(0)
+  useEffect(() => {
+    const timer = setInterval(() => refresh(n => n + 1), 100)
+    return () => clearInterval(timer)
+  }, [])
+  const now = performance.now()
+  const reading = (name: string, label: string, value?: MessageLatency) => {
+    const ms = value && Math.floor(value.ageMs)
+    return <div key={name} data-latency={name} data-overdue={value?.overdue}>
+      <dt>{label}</dt>
+      <dd>{ms === undefined ? '—' : ms > 9999 ? '>9999' : ms}{value?.overdue && <span className="sr-only">超时</span>}</dd>
+    </div>
+  }
+  return <div className="feed-latency" role="group" aria-label="相机与控制延迟（毫秒）">
+    <span aria-hidden="true">延迟 <br />ms</span>
+    <dl>
+      {frontCameras.map(({ name, label }) => reading(name, label, camera(name, now)))}
+      {reading('control', '控制', control?.(now))}
+    </dl>
+  </div>
+}
+
+function CameraSlot({ name, label, track, live, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented, latency }: {
   name: FrontCamera; label: string; track?: CameraFeedTrack; live: boolean; failure?: string; requireFrameCallback?: boolean
+  latency?: LatencySources
   demoPaused?: boolean
   onFrame?: (name: FrontCamera, live: boolean, track?: CameraFeedTrack) => void
   onProgress?: (name: FrontCamera, track: CameraFeedTrack) => void
@@ -75,16 +105,18 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
           {unavailable || (track ? '等待首帧出画…' : '未接入该相机')}
         </p>
       )}
+      {latency && <FeedLatency {...latency} />}
     </div>
   </section>
 }
 
 export default function ThreeCameraView({
   vehicleId, readings, playbackEpoch, demo, tracks = {}, frames = {}, failedCameras = {}, requireFrameCallback = false,
-  onFrame, onProgress, onStats, onSample, onPresented,
+  onFrame, onProgress, onStats, onSample, onPresented, latency,
 }: {
   vehicleId: string
   readings: CameraInstruments
+  latency?: LatencySources
   playbackEpoch?: number
   demo?: { startFullscreen: boolean; paused: boolean; toggle: () => void; requestedGear: 'D' | 'R' }
   tracks?: Partial<Record<FrontCamera, CameraFeedTrack>>
@@ -172,6 +204,7 @@ export default function ThreeCameraView({
       {displayedCameras.map(camera => <div key={camera.name} data-slot={camera.name}>
         {/* A replacement observer needs new video elements while the operator's layout stays in place. */}
         <CameraSlot key={playbackEpoch} {...camera} track={tracks[camera.name]} live={Boolean(tracks[camera.name]) && frames[camera.name] === tracks[camera.name]}
+          latency={camera.name === 'center' ? latency : undefined}
           failure={failedCameras[camera.name]} requireFrameCallback={requireFrameCallback} demoPaused={demo?.paused}
           onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />
       </div>)}

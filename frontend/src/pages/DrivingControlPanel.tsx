@@ -410,9 +410,10 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   const speedKph = typeof vehicleArbitration?.speedMps === 'number' && Number.isFinite(vehicleArbitration.speedMps)
     ? vehicleArbitration.speedMps * 3.6 : undefined
   const { sourceTimeMs, pedals } = vehicleArbitration ?? {}
+  const messageLatency = useCallback((now: number) => controller.current?.messageLatency(now), [])
   useEffect(() => {
-    onReadingsChange({ sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals })
-  }, [sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals, onReadingsChange])
+    onReadingsChange({ sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals, messageLatency })
+  }, [sourceTimeMs, validUntilMs, actualGear, requestedGear, speedKph, pedals, messageLatency, onReadingsChange])
   return (
     <section className="pane control-panel">
       <header className="pane-header flex-wrap">
