@@ -1,5 +1,6 @@
-import React, { useState } from 'react'
-import { Activity, AlertTriangle, Car, Gauge } from 'lucide-react'
+import { useState } from 'react'
+import { ArrowRight, CarFront, ChevronRight, CircleGauge, ListFilter, MapPinOff, Radio, ScanLine, TriangleAlert, Truck } from 'lucide-react'
+import { Battery, Connection, VehicleSearch } from '../components/VehicleStatus'
 import { useMockFleet } from '../app/MockFleetProvider'
 import { fleetMetrics, markerColor, overviewVehicle, type OverviewVehicle } from '../lib/fleet-overview'
 import { groupVehicleAlerts } from '../lib/vehicle-alerts'
@@ -43,72 +44,103 @@ export function FleetOverviewContent({ selected, onSelect, onAlerts, initialFocu
     const score = (row: OverviewVehicle) => row.health === 'fault' ? 0 : !row.online ? 1 : row.health !== 'ok' ? 2 : 3
     return score(a) - score(b) || a.id.localeCompare(b.id)
   })
-  const cards = [
-    { label: '在线车辆', value: `${metrics.online} / ${metrics.total}`, detail: `离线 ${metrics.total - metrics.online} 辆`, icon: Car, color: 'text-emerald-300' },
-    { label: '自动驾驶', value: metrics.auto, detail: '处于自动驾驶模式，含停车车辆', icon: Gauge, color: 'text-sky-300' },
-    { label: '人工驾驶', value: metrics.manual, detail: `驾驶模式未知 ${metrics.unknown} 辆`, icon: Activity, color: 'text-amber-300' },
-    { label: '待恢复告警', value: authenticated ? '未接入' : metrics.faults, detail: authenticated ? '告警处置引擎尚不可用' : `${affected} 辆车受影响 · 最近记录，非全量统计`, icon: AlertTriangle, color: 'text-rose-300', action: () => onAlerts() },
+  const offline = metrics.total - metrics.online
+  const summary = [
+    { label: '在线车辆', value: metrics.online, detail: `离线 ${offline} 辆`, icon: Radio, color: 'var(--online)' },
+    { label: '自动驾驶', value: metrics.auto, detail: '含停车车辆', icon: ScanLine },
+    { label: '人工驾驶', value: metrics.manual, detail: `模式未知 ${metrics.unknown} 辆`, icon: CarFront },
+    { label: '待恢复告警', value: authenticated ? '未接入' : metrics.faults, icon: TriangleAlert,
+      detail: authenticated ? '告警处置暂不可用' : `影响 ${affected} 辆 · 近期记录`,
+      color: !authenticated && metrics.faults ? 'var(--fault)' : undefined, action: () => onAlerts() },
   ]
-  return <div className="flex h-full min-h-0 flex-col gap-4 overflow-y-auto" data-testid="fleet-overview">
-    <div className="flex flex-wrap items-center justify-between gap-2">
-      <h1 className="text-base font-semibold">车队总览</h1>
+  return <div className="fleet" data-testid="fleet-overview">
+    <div className="metric-strip fleet-metrics">
+      <div><h1>车队总览</h1><p>共 {metrics.total} 辆车</p></div>
+      {summary.map(({ label, value, detail, icon: Icon, color, action }) => {
+        const content = <>
+          <span className="metric-label"><Icon size={16} aria-hidden="true" style={{ color }} />{label}</span>
+          <span className="metric-value" style={{ color }}>{value}</span>
+          <span className="metric-note">{detail}</span>
+        </>
+        return action ? <button key={label} type="button" aria-label="查看待恢复告警" onClick={action}
+          title={authenticated ? detail : '查看待恢复告警，仅统计近期已加载记录'}>{content}<ChevronRight size={18} aria-hidden="true" /></button>
+          : <div key={label}>{content}</div>
+      })}
     </div>
-    <div className="grid grid-cols-2 gap-3 xl:grid-cols-4">
-      {cards.map(({ label, value, detail, icon: Icon, color, action }) => <section key={label} title={detail}
-        className="rounded-xl border border-slate-800 bg-slate-900/70 px-4 py-3">
-        {action ? <button type="button" aria-label="查看待恢复告警" onClick={action} className="w-full text-left">
-          <div className="flex items-center justify-between text-xs text-slate-400"><span>{label}</span><Icon className={`h-4 w-4 ${color}`} /></div>
-          <p className={`mt-2 text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
-          <p className="mt-2 text-[10px] leading-4 text-sky-300">{detail} →</p>
-        </button> : <>
-        <div className="flex items-center justify-between text-xs text-slate-400"><span>{label}</span><Icon className={`h-4 w-4 ${color}`} /></div>
-        <p className={`mt-2 text-2xl font-semibold tabular-nums ${color}`}>{value}</p>
-        <p className="mt-2 text-[10px] leading-4 text-slate-500">{detail}</p>
-        </>}
-      </section>)}
-    </div>
-    <div className="grid min-h-[640px] grid-cols-1 gap-4 xl:h-[calc(100vh-296px)] xl:grid-cols-[minmax(0,2fr)_minmax(320px,1fr)]">
-      {map ? <DevFleetMap key={map.id} map={map} rows={visible} selected={selected} focusPosition={focusPosition} onSelect={(id) => onSelect(id)} />
-        : <section className="flex min-h-[380px] items-center justify-center rounded-xl border border-slate-800 bg-slate-900/70 p-8 text-center text-sm text-slate-400">
-          组织地图未接入；不使用演示地图投影真实车辆。请从右侧授权车辆列表选择车辆。
-        </section>}
-      <section className="flex min-h-0 flex-col overflow-hidden rounded-xl border border-slate-800 bg-slate-900/70">
-        <header className="border-b border-slate-800 p-3">
-          <div className="flex items-center justify-between"><h2 className="text-sm font-medium">车辆 · 异常优先</h2><span className="text-[11px] text-slate-400">需关注 {metrics.attention} / {metrics.total}</span></div>
-          <input aria-label="筛选车队车辆" value={query} onChange={(event) => onQuery(event.target.value)} placeholder="搜索车辆"
-            className="mt-3 w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-xs text-slate-200 focus:outline-none focus:ring-1 focus:ring-sky-500" />
-          <div className="mt-2 flex gap-1 text-[11px]">
-            {(['all', 'attention', 'offline'] as const).map((value) => <button key={value} type="button" aria-pressed={filter === value} onClick={() => onFilter(value)}
-              className={`rounded px-3 py-1 ${filter === value ? 'bg-sky-900 text-sky-200' : 'text-slate-400 hover:bg-slate-800'}`}>
-              {value === 'all' ? '全部' : value === 'attention' ? '需关注' : '离线'}
-            </button>)}
-            <span className="ml-auto py-1 text-slate-500">{visible.length} 辆</span>
-          </div>
+    <div className="fleet-workspace">
+      {map && <DevFleetMap key={map.id} map={map} rows={visible} selected={selected} focusPosition={focusPosition} onSelect={id => onSelect(id)} />}
+      <section className="pane fleet-directory">
+        <header className="pane-header">
+          <h2><Truck size={18} aria-hidden="true" />车辆列表 <small>{visible.length} / {metrics.total}</small></h2>
+          <span className="order-note"><ListFilter size={15} aria-hidden="true" />异常优先</span>
         </header>
-        <div className="min-h-[180px] flex-1 overflow-y-auto p-2">
-          {visible.map((row) => <button type="button" key={row.id} aria-label={`选中 ${row.id}`} aria-pressed={selected === row.id}
-            onClick={() => { onSelect(row.id); setFocusPosition(row.position ? { x: row.position.x, y: row.position.y } : undefined) }}
-            className={`mb-1 w-full rounded-lg border p-3 text-left ${selected === row.id ? 'border-sky-600 bg-sky-950/30' : 'border-transparent hover:border-slate-700 hover:bg-slate-800/40'}`}>
-            <div className="flex items-center justify-between gap-2 text-xs">
-              <span className="font-semibold"><span style={{ color: markerColor(row) }}>●</span> {row.id}</span>
-              <span className={row.online ? 'text-emerald-300' : 'text-slate-400'}>{row.online ? '在线' : '离线'} · {duration(row.receiptAge)}</span>
-            </div>
-            <div className="mt-2 flex justify-between gap-2 text-[11px] text-slate-300"><span>{row.modeLabel}</span><span>{row.healthLabel} · {row.gear}</span></div>
-            <div className="mt-1 flex justify-between gap-2 text-[10px] text-slate-500"><span>{row.locationReason}</span><span>{row.speed?.toFixed(1) ?? '—'} km/h</span></div>
-          </button>)}
-          {!visible.length && <p className="p-5 text-center text-xs text-slate-400">没有匹配车辆</p>}
+        <div className="fleet-tools">
+          <VehicleSearch label="筛选车队车辆" value={query} onChange={onQuery} />
+          <div className="segments" role="group" aria-label="车队筛选">
+            {(['all', 'attention', 'offline'] as const).map(value => <button key={value} type="button" aria-pressed={filter === value} onClick={() => onFilter(value)}>
+              {value === 'all' ? '全部' : value === 'attention' ? `需关注 ${metrics.attention}` : `离线 ${offline}`}
+            </button>)}
+          </div>
         </div>
-        <footer className="border-t border-slate-800 p-3 text-xs">
+        {!map && <p className="map-notice"><MapPinOff size={16} aria-hidden="true" />组织地图未接入，仅显示授权车辆数据。</p>}
+        <div className="fleet-rows">
+          <div className="row-head" aria-hidden="true">
+            <span>车辆编号</span><span className="expanded-column">连接</span>
+            <span>驾驶模式</span><span>健康状态</span>
+            <span className="expanded-column">远程会话</span>
+            <span className="expanded-column">挡位</span>
+            <span className="speed">车速 <small>km/h</small></span>
+            <span className="expanded-column age">最近上报</span><span className="energy">电量</span>
+          </div>
+          {visible.map(row => <button key={row.id} type="button" aria-label={`选中 ${row.id}`} aria-pressed={selected === row.id}
+            aria-describedby={`state-${row.id}`} className="vehicle-row"
+            title={`${row.name} · ${row.online ? '在线' : '离线'} · ${duration(row.receiptAge)} · ${row.locationReason}`}
+            onClick={() => { onSelect(row.id); setFocusPosition(row.position ? { x: row.position.x, y: row.position.y } : undefined) }}>
+            <span className="unit-name">
+              <span className={`signal ${row.online ? 'online' : ''}`} /><strong>{row.id}</strong>
+            </span>
+            <span className="expanded-column"><Connection online={row.online} /></span>
+            <span>
+              {!row.online && <span className="compact-offline">离线</span>}
+              <span className={row.online ? '' : 'expanded-column'}>{row.modeLabel}</span>
+            </span>
+            <span style={{ color: markerColor(row) }}>
+              {row.healthLabel}
+              {row.online && !row.localizationFresh && <small className="block text-xs">定位过期或未知</small>}
+            </span>
+            <span className="expanded-column">{row.control}</span>
+            <span className="expanded-column">{row.gear}</span>
+            <span className="speed">{row.speed?.toFixed(1) ?? '—'}</span>
+            <span className="expanded-column age">{duration(row.receiptAge)}</span>
+            <span className="energy"><Battery value={row.battery} /></span>
+            <span className="sr-only" id={`state-${row.id}`}>{row.online ? '在线' : '离线'} · {row.modeLabel} · {row.healthLabel} · {row.locationReason} · 挡位 {row.gear} · {row.speed?.toFixed(1) ?? '—'} km/h · 电量 {row.battery === null ? '未知' : `${row.battery}%`}</span>
+          </button>)}
+          {!visible.length && <p className="p-8 text-center text-slate-400" role="status">没有匹配车辆</p>}
+        </div>
+        <footer className="selection">
           {target ? <>
-            <div className="flex flex-wrap items-center justify-between gap-2"><strong>{target.id} · 当前选中</strong>
-              <div className="flex gap-2"><button type="button" onClick={() => onAlerts(target.id)} className="rounded border border-slate-700 px-2 py-1 text-sky-200">查看告警</button>
-                <button type="button" onClick={() => onSelect(target.id, true)} className="rounded border border-sky-700 px-2 py-1 text-sky-200">查看车辆详情</button></div></div>
-            <div className="mt-3 grid grid-cols-2 gap-2 text-[11px] text-slate-400">
-              <span>{target.speed?.toFixed(1) ?? '—'} km/h · 挡位 {target.gear}</span><span>电量 {target.battery ?? '—'}%</span>
-              <span>{target.control}</span><span>{target.sourceAge === null ? '定位更新时间未知' : `定位更新于 ${duration(target.sourceAge)}前`}</span>
+            <div className="selection-head">
+              <h3><CarFront size={18} aria-hidden="true" />{target.id}</h3>
+              <Connection online={target.online} />
+              <span>{target.modeLabel}</span>
+              <span className="ml-auto">{target.control}</span>
             </div>
-            <p className="mt-2 text-[10px] text-slate-500">{target.locationReason}</p>
-          </> : <p className="text-slate-400">从地图或列表选择车辆。</p>}
+            {!visible.includes(target) && <p role="status" className="text-amber-300">选中车辆不在当前筛选结果中</p>}
+            <dl className="selection-data">
+              <div><dt><CircleGauge size={15} aria-hidden="true" />车速</dt><dd>{target.speed?.toFixed(1) ?? '—'} <small>km/h</small></dd></div>
+              <div><dt>挡位</dt><dd>{target.gear}</dd></div>
+              <div><dt>电量</dt><dd><Battery value={target.battery} /></dd></div>
+              <div><dt>最近上报</dt><dd>{duration(target.receiptAge)}</dd></div>
+            </dl>
+            <div className="selection-actions">
+              <div className={target.position && target.localizationFresh && target.online ? '' : 'text-amber-300'}>
+                {target.locationReason}
+                <span className="block text-slate-500">{target.sourceAge === null ? '定位更新时间未知' : `定位更新于 ${duration(target.sourceAge)} 前`}</span>
+              </div>
+              <button type="button" className="action" onClick={() => onAlerts(target.id)}>查看告警</button>
+              <button type="button" className="action primary" onClick={() => onSelect(target.id, true)}>查看车辆详情<ArrowRight size={15} aria-hidden="true" /></button>
+            </div>
+          </> : <p className="text-slate-400" role="status">{selected ? `车辆 ${selected} 不在当前目录中` : '选择车辆查看当前状态与详情'}</p>}
         </footer>
       </section>
     </div>
