@@ -1,4 +1,5 @@
-import type { VehicleDirectoryEntry, VehicleTelemetry } from './vehicles-api'
+import { TELEMETRY_TIMING, VEHICLE_ONLINE_MS } from './control-timing'
+import type { ChassisMessage, VehicleDirectoryEntry, VehicleTelemetry } from './vehicles-api'
 
 export type TelemetryFreshnessState = 'fresh' | 'stale' | 'unknown' | 'clock-error'
 
@@ -17,9 +18,21 @@ export interface ReceivedVehicle extends VehicleDirectoryEntry {
   receivedAtWallMs: number
 }
 
-const FRESH_SAMPLE_MAX_AGE_MS = 5_000
-const CLOCK_FUTURE_TOLERANCE_MS = 5_000
-export const VEHICLE_ONLINE_MAX_AGE_MS = 10_000
+export interface PedalReadings {
+  throttle: number | null
+  brake: number | null
+}
+
+// The live chassis stream can omit either measurement independently.
+export function readPedals(chassis?: Pick<ChassisMessage, 'throttle_percentage' | 'brake_percentage'> | null): PedalReadings {
+  const percent = (value: unknown) => typeof value === 'number' && value >= 0 && value <= 100 ? value : null
+  return { throttle: percent(chassis?.throttle_percentage), brake: percent(chassis?.brake_percentage) }
+}
+
+export const FRESH_SAMPLE_MAX_AGE_MS = TELEMETRY_TIMING.freshSampleMs
+const CLOCK_FUTURE_TOLERANCE_MS = TELEMETRY_TIMING.futureToleranceMs
+export const VEHICLE_ONLINE_MAX_AGE_MS = VEHICLE_ONLINE_MS
+export const LIVE_SAMPLE_MAX_AGE_MS = TELEMETRY_TIMING.liveSampleMs
 
 export function getSampleFreshness(
   sample: VehicleTelemetry['chassis'] | VehicleTelemetry['localization'] | undefined,

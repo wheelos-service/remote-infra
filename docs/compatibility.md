@@ -17,10 +17,11 @@ Docker host. The release was built and tested on Ubuntu 24.04.
 - Use the same console and API from the host and other LAN computers.
 
 The release starts with an empty fleet and generated per-installation
-credentials. It does not include or configure vehicle software. Initial browser
-login tokens and login cookies are configured for seven days; deployment startup
-reconciles that setting. Vehicle and control-session credentials have separate
-lifetimes.
+credentials. It does not include or configure vehicle software. The dashboard and
+administration portal share a login for up to 30 days from interactive sign-in.
+The Gateway renews seven-day Casdoor access tokens within that window.
+Deployment startup reconciles the browser application's grants and lifetimes.
+Vehicle and control-session credentials have separate lifetimes.
 
 ## Current limits
 
@@ -70,6 +71,37 @@ entries and empty or absent lists require no migration or per-vehicle edits.
 The percent-command receiver polls the instance-bound native-v3 context,
 accepts signed v2 packets, and reports native handback for the same revision.
 
+#### Guardian emergency recovery
+
+[Native patch for Apollo teleop-V1 at e00891b5cc](../infra/apollo/guardian-reset.patch)
+covers the receiver, Cyber adapter, PadMessage and Guardian. Upgrade these
+components together. The browser requires reliable, session-bound `APPLIED`
+feedback with reason `cyber_published_reset_v1` before enabling reset. This
+uses the existing reason field so older strict feedback parsers keep working.
+An acknowledgement alone never clears the browser emergency latch.
+
+The numbers below use the default layout. For controllers reporting A=1
+and X=3, [select the A/X layout](handheld-driving.md#check-the-face-buttons-before-requesting-control)
+before acquiring control. A (1) stops and X (3) requests recovery.
+
+1. Acquire the session with RT (7). Confirm the mapping and keep the dashboard
+   in focus. B (1) remains emergency stop and LT (6) cycles gears.
+2. For Guardian `REMOTE_EMERGENCY_STOP` or `REMOTE_CMD_TIMEOUT`, stop the
+   vehicle (absolute speed at most 0.1 m/s), center the sticks and release
+   other buttons. Press X (2) once or click **解除紧急状态（X）**.
+   Holding X never repeats a request. Release and press again to retry.
+3. Wait for fresh Guardian `MANUAL` with `guardian_reset_to_standby`,
+   no safety override or error, and chassis `COMPLETE_MANUAL`. The session
+   stays connected. If confirmation times out, check the reported fault.
+4. Press RB (5) to request steering-aligned 20% brake hold. Release the
+   button and center controls. Driving requires fresh Guardian `REMOTE`
+   and an engaged chassis. RT releases the session.
+
+A reset uses `PadMessage.request_guardian_reset` with RESET. Standby RESET
+and neutral START cannot clear a remote emergency. Hardware, CAN, driver
+intervention and system monitor faults require their normal recovery paths.
+The bounded release on connection loss runs independently.
+
 #### Handheld gears and service brake
 
 The browser enables handheld driving after the bound receiver returns reliable
@@ -79,19 +111,24 @@ source changes are in commit `88c06171a62510571acf41b40bf66eb99341ed85`
 on `teleop-V1` and cover Teleop, Guardian and Canbus together. This branch
 reports `COMPLETE_AUTO_DRIVE` for both local automation and remote driving.
 The dashboard confirms takeover from fresh Guardian `REMOTE` and an engaged
-chassis mode in the same vehicle state report.
+chassis mode in the same vehicle state report. This confirmation lasts at most
+1,000 ms. The first control feedback has a 5,000 ms budget. For this branch,
+the Gateway advertises 1,500 ms for both subsequent feedback and acknowledgement
+of the oldest pending command. The dashboard reads this policy on acquisition
+and renewal, so an older Gateway can still apply its shorter deadlines.
 [Native patch against Apollo 6de50aa262](../infra/apollo/handheld-gear.patch)
 
 The four required signed v2 command values are `steering, throttle, brake,
 direction`. The Ed25519 signature covers the UTF-8 JSON array of version, type,
 vehicle ID, session ID, client instance ID, receiver instance ID, revision,
-sequence, timestamp and those four integers, in that order. The two optional
+sequence, timestamp and those four integers, in that order. The three optional
 extensions are mutually exclusive.
 
 | Input | Signed extension after the four integers | Receiver behavior |
 | --- | --- | --- |
 | LT gear cycle (N → D → R → N) | Append the value of `gear_request` as a JSON string, e.g. `"R"` | One request with steering, throttle and direction zero and brake 20%. A fresh known chassis gear, speed at or below 0.1 m/s in magnitude and the Guardian brake interlock permit the shift. |
 | Service brake | Append JSON boolean `true` for `service_brake: true` | Apply the requested 1–100% service brake with zero throttle and direction. Steering remains proportional. |
+| Guardian reset | Append the JSON string `"guardian_reset"` for `guardian_reset: true` | All four integers must be zero. The receiver checks signature, authority, sequence and a 500 ms timestamp window. The adapter requires fresh native chassis and Guardian samples. |
 | Other commands | End the array after direction | Idle, heartbeats, steering and propulsion leave gear selection alone. The existing emergency-stop command uses 100% brake, zero throttle and zero direction. |
 
 Throttle requires D or R in a chassis sample less than 500 ms old. The
@@ -107,7 +144,8 @@ bound and CRC-16 in the top 16 rows. Physical cameras can carry their capture
 stamps in LiveKit frame metadata matched by RTP timestamp. The browser samples
 the same authenticated monotonic clock and accounts for the request interval.
 Clock estimates expire after 15 seconds and allow 1000
-ppm drift plus timer resolution. All three stamped feeds must stay fresh for
-one second before driving becomes available. A held image expires at its
+ppm drift plus timer resolution. The browser-local frame age limit is 2,000 ms.
+All three stamped feeds must have a source age below 2,000 ms for two continuous
+seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.

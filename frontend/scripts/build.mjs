@@ -37,6 +37,8 @@ const esbuildOpts = {
         build.onEnd(async (result) => {
           if (!result.errors.length) {
             await cp('public/runtime-config.js', 'dist/runtime-config.js')
+            await cp('public/gamepad-layouts.json', 'dist/gamepad-layouts.json')
+            await cp('public/demo', 'dist/demo', { recursive: true })
             if (existsSync('public/maps')) {
               await cp('public/maps', 'dist/maps', { recursive: true })
             }

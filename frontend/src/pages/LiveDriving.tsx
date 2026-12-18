@@ -5,9 +5,12 @@ import { useDrivingCameras } from '../hooks/use-driving-cameras'
 import { type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { isSingleFront, type FrontCamera } from '../lib/camera-view'
 import { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
+import { DebugSection, TelemetryDebug } from '../features/layout/DebugView'
 import ThreeCameraView from './ThreeCameraView'
+import type { CameraInstruments, CameraState, ControlReadings } from '../lib/camera-state'
+import { useCameraInstruments } from '../hooks/use-camera-instruments'
 import { DrivingControlPanel } from './DrivingControlPanel'
-import TeleopWorkbench, { type TeleopWorkbenchProps } from './TeleopWorkbench'
+import TeleopWorkbench from './TeleopWorkbench'
 import { FleetOverviewContent } from './FleetOverview'
 import { VehicleMonitorDetail, VehicleMonitorList } from './VehicleMonitor'
 import { useVehicleData } from '../hooks/use-vehicle-data'
@@ -29,17 +32,21 @@ function viewingStatus(cameras: ReturnType<typeof useDrivingCameras>) {
   return `${transport} · ${count}/${names.length} 路出帧${cameras.connected && count === 0 ? '（等待视频）' : ''}`
 }
 
-function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, row, onMonitor, controlDenied }: {
+function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, row: directoryRow, entry, onMonitor, controlDenied }: {
   vehicleId: string; bearer: string; onBusyChange: (busy: boolean) => void; onClose: () => void; observeOnly: boolean
-  row: OverviewVehicle; onMonitor: () => void; controlDenied: boolean
+  row: OverviewVehicle; entry?: ReceivedVehicle; onMonitor: () => void; controlDenied: boolean
 }) {
   const diagnostics = useRef(new TeleopDiagnosticsBuffer())
   const cameras = useDrivingCameras(vehicleId, bearer, true, diagnostics.current)
   const bench = useBenchCameras(vehicleId, bearer, !observeOnly, cameras.connected, cameras.tracks, cameras.frames, diagnostics.current)
   const drivingEnabled = !observeOnly && bench.eligible
   const [busy, setBusy] = useState(false)
-  const [sessionGear, setSessionGear] = useState<Exclude<TeleopWorkbenchProps['gear'], '—'>>()
-  const directoryGear = row.gear === 'P' || row.gear === 'N' || row.gear === 'D' || row.gear === 'R' ? row.gear : '—'
+  const [readings, setReadings] = useState<ControlReadings>({ validUntilMs: 0 })
+  const instruments = useCameraInstruments({
+    row: directoryRow, entry, camera: cameras.cameraState, session: busy && drivingEnabled ? readings : undefined,
+  })
+  const { row } = instruments
+  const gear = row.gear === 'P' || row.gear === 'N' || row.gear === 'D' || row.gear === 'R' ? row.gear : '—'
   const { reportFrame, reportProgress } = cameras
   const onStats = useCallback((name: FrontCamera, stats: CameraFrameStats) => {
     const extra = stats.lastResidenceMs !== undefined ? `res=${stats.lastResidenceMs}ms` : ''
@@ -59,26 +66,52 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
     window.addEventListener('beforeunload', warn)
     return () => window.removeEventListener('beforeunload', warn)
   }, [busy])
-  return <div className="space-y-4" data-testid="live-driving-workbench">
+  return <div className={drivingEnabled ? 'space-y-3 pb-28' : 'space-y-3'} data-testid="live-driving-workbench">
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}
-    <TeleopWorkbench vehicleId={vehicleId} row={row} gear={busy ? sessionGear ?? '—' : directoryGear}
+    <TeleopWorkbench vehicleId={vehicleId} row={row} gear={gear}
       speedKph={row.speed ?? undefined} batteryPercent={row.battery ?? undefined}
       runModeLabel={row.modeLabel} locationLabel={row.locationReason} authenticated busy={busy} observeOnly={!drivingEnabled}
       onBack={onClose} onMonitor={onMonitor} videoStatus={viewingStatus(cameras)}
-      cameraView={<ThreeCameraView key={cameras.playbackEpoch} vehicleId={vehicleId} tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled} onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onPresented={bench.present} onSample={drivingEnabled ? bench.sample : undefined} />}
+      cameraView={<ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={vehicleId}
+        readings={instruments}
+        latency={observeOnly ? undefined : { camera: bench.latency, control: drivingEnabled ? readings.messageLatency : undefined }}
+        tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled}
+        onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onSample={drivingEnabled ? bench.sample : undefined}
+        onPresented={bench.present} />}
       controlPanel={drivingEnabled
-      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onGearChange={setSessionGear} onIntent={onIntent} diagnostics={diagnostics.current} />
-      : <div className="space-y-2 text-xs text-amber-200">
+      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onReadingsChange={setReadings} onIntent={onIntent} diagnostics={diagnostics.current} />
+      : <div className="observation-only">
           <button type="button" disabled aria-describedby="control-denied-reason"
             className="rounded border border-slate-700 px-3 py-2 opacity-40">申请控制权</button>
           <p id="control-denied-reason">{controlDenied ? '无此车辆的驾驶权限'
             : observeOnly ? '当前角色无驾驶权限' : '源视频新鲜度尚未验证，仅可监看'}</p>
         </div>} />
+    <DebugSection title="近期链路日志">
+      <DiagnosticLog buffer={diagnostics.current} />
+    </DebugSection>
   </div>
 }
 
-function MonitorCameraFeed({ vehicleId, bearer, onStop }: { vehicleId: string; bearer: string; onStop: () => void }) {
-  const cameras = useDrivingCameras(vehicleId, bearer, true)
+function DiagnosticLog({ buffer }: { buffer: TeleopDiagnosticsBuffer }) {
+  const [entries, setEntries] = useState(() => buffer.entries())
+  useEffect(() => {
+    const timer = setInterval(() => setEntries(buffer.entries()), 1000)
+    return () => clearInterval(timer)
+  }, [buffer])
+  return entries.length ? <ol className="space-y-2 font-mono">
+    {entries.slice().reverse().map(({ monotonic_ms, channel, event, detail }, index) =>
+      <li key={index}><span className="text-slate-500">{monotonic_ms.toFixed(0)} ms</span> {channel} · {event} {detail}</li>)}
+  </ol> : <p>等待链路事件</p>
+}
+
+function MonitorCameraFeed({ readings, bearer, onState, onStop }: {
+  readings: CameraInstruments; bearer: string; onState: (state?: CameraState) => void; onStop: () => void
+}) {
+  const { row } = readings
+  const cameras = useDrivingCameras(row.id, bearer, true)
+  // Keep the viewing lease scoped to the mounted realtime tab.
+  useEffect(() => { onState(cameras.cameraState) }, [cameras.cameraState, onState])
+  useEffect(() => () => onState(undefined), [onState])
   const { reportFrame, reportProgress } = cameras
   return <div className="space-y-2 p-3">
     <div className="flex items-center justify-between text-xs">
@@ -86,22 +119,26 @@ function MonitorCameraFeed({ vehicleId, bearer, onStop }: { vehicleId: string; b
       <button type="button" onClick={onStop} className="text-sky-200">{cameras.error ? '返回并重新申请' : '停止监看'}</button>
     </div>
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}
-    <ThreeCameraView key={cameras.playbackEpoch} vehicleId={vehicleId} tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={reportFrame} onProgress={reportProgress} />
+    <ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={row.id} readings={readings}
+      tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={reportFrame} onProgress={reportProgress} />
   </div>
 }
 
-function AuthorizedMonitorDetail({ entry, bearer, onBack, onDrive, onAlerts }: {
-  entry: ReceivedVehicle; bearer: string; onBack: () => void; onDrive: () => void; onAlerts: () => void
+function AuthorizedMonitorDetail({ entry, directoryFailed, bearer, onBack, onDrive, onAlerts }: {
+  entry: ReceivedVehicle; directoryFailed: boolean; bearer: string; onBack: () => void; onDrive: () => void; onAlerts: () => void
 }) {
   const data = useVehicleData(entry.vehicle_id, bearer, true)
   const [watching, setWatching] = useState(false)
-  const row = overviewVehicle(entry, data.data, undefined, performance.now())
-  return <VehicleMonitorDetail row={row} entry={entry} data={data.data} authenticated dataError={data.error} dataLoading={data.loading}
+  const [camera, setCamera] = useState<CameraState>()
+  const readings = useCameraInstruments({
+    row: overviewVehicle(entry, data.data, undefined, performance.now()), entry: directoryFailed ? undefined : entry, camera,
+  })
+  return <VehicleMonitorDetail row={readings.row} entry={entry} data={data.data} authenticated dataError={data.error} dataLoading={data.loading}
     group={data.data ? groupVehicleAlerts({ [entry.vehicle_id]: data.data })[0] : undefined}
     onBack={onBack} onDrive={onDrive} onAlerts={onAlerts}
-    cameraView={watching ? <MonitorCameraFeed vehicleId={entry.vehicle_id} bearer={bearer} onStop={() => setWatching(false)} />
+    cameraView={watching ? <MonitorCameraFeed readings={readings} onState={setCamera} bearer={bearer} onStop={() => setWatching(false)} />
       : <div className="flex min-h-[300px] items-center justify-center">
-        <button type="button" onClick={() => setWatching(true)} className="rounded border border-sky-600 px-4 py-2 text-sm text-sky-200">开始监看</button>
+        <button type="button" onClick={() => setWatching(true)} className="action primary">开始监看</button>
       </div>} />
 }
 
@@ -120,19 +157,21 @@ export function AuthorizedVehicleContent({ section, selected = '', onSelect, onM
   const selectedAuthorized = selected && (auth.controlBusy || vehicles.entries.some(vehicle => vehicle.vehicle_id === selected))
   const rows = vehicles.entries.map(entry => overviewVehicle(entry, undefined, undefined, performance.now()))
   const retainedRow = useRef<OverviewVehicle | undefined>(undefined)
+  const entry = vehicles.entries.find(value => value.vehicle_id === selected)
   const row = rows.find(value => value.id === selected)
   if (row) retainedRow.current = row
   const [scrollTop, setScrollTop] = useState(0)
   const list: MonitorListState = { query, filter: filter === 'attention' ? 'all' : filter, scrollTop }
   const onListChange = (value: MonitorListState) => { onQuery(value.query); onFilter(value.filter); setScrollTop(value.scrollTop) }
-  return <section className="space-y-4 pb-24 text-slate-100">
-    {(auth.error || vehicles.error) && <p role="alert" className="text-xs text-red-300">{auth.error || vehicles.error}</p>}
-    {section === 'monitor' && selectedAuthorized && auth.accessToken && vehicles.entries.find(entry => entry.vehicle_id === selected)
-      ? <AuthorizedMonitorDetail key={`${auth.organizationId}:${selected}`} entry={vehicles.entries.find(entry => entry.vehicle_id === selected)!}
+  return <section className="space-y-4 text-slate-100">
+    <TelemetryDebug entries={vehicles.entries} />
+    {vehicles.error && <p role="alert" className="text-red-300">{vehicles.error}</p>}
+    {section === 'monitor' && selectedAuthorized && auth.accessToken && entry
+      ? <AuthorizedMonitorDetail key={`${auth.organizationId}:${selected}`} entry={entry} directoryFailed={vehicles.requestFailed}
         bearer={auth.accessToken} onBack={close} onDrive={() => onDrive?.(selected)} onAlerts={() => onAlerts(selected)} />
       : selectedAuthorized && section === 'drive' && auth.accessToken && (row ?? retainedRow.current)
       ? <LiveWorkbench key={`${auth.organizationId}:${selected}`} vehicleId={selected} bearer={auth.accessToken} onBusyChange={auth.setControlBusy}
-        onClose={close} observeOnly={observeOnly} row={(row ?? retainedRow.current)!} onMonitor={() => onMonitor(selected)}
+        onClose={close} observeOnly={observeOnly} entry={vehicles.requestFailed ? undefined : entry} row={(row ?? retainedRow.current)!} onMonitor={() => onMonitor(selected)}
         controlDenied={section === 'drive' && organization?.role === 'remote_operator' && !controlGranted} />
       : <section className="space-y-3">
         {!auth.accessToken && <p className="text-xs text-slate-400">请先登录。</p>}

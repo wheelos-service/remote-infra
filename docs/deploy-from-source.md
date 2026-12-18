@@ -1,7 +1,7 @@
 # Deploy from source
 
 Use this instead of the prebuilt package in [LAN setup](setup.md). You need a
-checkout of tag `1.1.4`, Git, Python 3, Docker Engine, and Docker Compose v2.
+checkout of tag `1.1.7`, Git, Python 3, Docker Engine, and Docker Compose v2.
 Your OS user must be able to run Docker. Docker compiles the applications;
 host Go and Node.js installations are unnecessary. Builds require internet access.
 The LiveKit image uses upstream master commit `4b9f2f75ed3bd0cb66fd38a3446a0a1ddc81fc2c`.
@@ -75,12 +75,36 @@ For a custom installation, pass `--state /absolute/private/directory` and
 commands; the project name and address are saved. The directory must belong
 to your user, have mode `0700`, and be outside the repository.
 
+## Configure controller layouts
+
+The frontend serves [gamepad-layouts.json](../frontend/public/gamepad-layouts.json).
+To override the installed defaults, copy this file to the deployment state
+directory as `gamepad-layouts.json`. This file is public. Keep credentials out
+of it. After installing a frontend image that supports layouts, run
+`python3 infra/scripts/deploy.py --state "$STATE" start` with the existing
+state directory to mount the override read-only. Repeat after replacing or
+removing the file. No image rebuild is needed for mapping changes.
+
+Edit `default.mapping` for shared axes, direction flags and button indices.
+Each entry in `profiles` needs a unique stable `id`, a display `label` and a
+`mapping` containing only its overrides. The A/X profile inherits emergency
+stop and takeover from the default and overrides `resetButton`. Keep labels
+consistent with the numbers. Button and axis indices are zero-based. Use
+`-1` to disable an optional binding. Emergency stop, reset and takeover
+require distinct enabled buttons.
+
+Release control before changing layouts. Reload the driving page and
+[verify the physical buttons](handheld-driving.md#check-the-face-buttons-before-requesting-control).
+The panel reads the file when it opens. Invalid JSON or conflicting bindings
+prevent the panel from opening. Out-of-range indices prevent confirmation
+for the affected device.
+
 ## Build a prebuilt AMD64 package
 
 On a Linux AMD64 build host with Docker and internet access:
 
 ```bash
-python3 infra/scripts/package-release.py --version 1.1.4 \
+python3 infra/scripts/package-release.py --version 1.1.7 \
   --output /absolute/path/outside-the-checkout
 ```
 

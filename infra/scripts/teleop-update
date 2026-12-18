@@ -162,6 +162,12 @@ def activate(compose, config, original, candidate, mounts, helper, backup, verif
     pending.unlink()
 
 
+def reconcile_login(deploy, state):
+    # Older kits lack the refresh-token policy. Never apply it on --check.
+    if hasattr(deploy, 'DASHBOARD_REFRESH_HOURS'):
+        deploy.configure_dashboard_session(state, json.loads((state / 'secrets.json').read_text()))
+
+
 def update(args, state, kit, installer):
     deploy = installer.deploy
     path = state / 'compose.json'
@@ -239,6 +245,7 @@ def update(args, state, kit, installer):
         if not matches_release(inspect_containers()):
             raise RuntimeError('running service images differ from the verified release')
         deploy.verify(state, {}, login=False)
+        reconcile_login(deploy, state)
 
     containers = inspect_containers()
     if current != candidate or not matches_release(containers):

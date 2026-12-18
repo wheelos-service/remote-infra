@@ -1,3 +1,4 @@
+import { TELEMETRY_TIMING } from '../lib/control-timing'
 import React, { useEffect, useRef, useState } from 'react'
 import { useVehicleData } from '../hooks/use-vehicle-data'
 import {
@@ -5,6 +6,7 @@ import {
   healthFreshness, newDataQuery, submitDataQuery,
 } from '../lib/vehicle-data-api'
 import type { DataTask, VehicleData } from '../lib/vehicle-data-api'
+import { DebugSection } from '../features/layout/DebugView'
 import { useMockFleet } from '../app/MockFleetProvider'
 
 interface Props {
@@ -14,8 +16,8 @@ interface Props {
   mode?: 'details' | 'alerts' | 'tasks'
 }
 const date = (value: number) => new Date(value).toLocaleString()
-const box = 'rounded-lg border border-slate-800 bg-slate-950/50 p-3'
-const button = 'rounded border border-sky-800 px-3 py-1 text-xs text-sky-200 disabled:opacity-40'
+const box = 'pane p-3'
+const button = 'action inline-flex'
 const input = 'rounded border border-slate-700 bg-slate-950 p-2 text-xs text-slate-100'
 const statusLabels: Record<string, string> = {
   received: '设备已持久接收', reconciling: '已建立派发栅栏 · 等待结果',
@@ -42,7 +44,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
       setDraft(undefined)
     }
   }, [data, draft, busy])
-  const current = Boolean(data) && !live.error && !preview && live.elapsedMs <= 5000
+  const current = Boolean(data) && !live.error && !preview && live.elapsedMs <= TELEMETRY_TIMING.freshSampleMs
   const manage = current && data?.can_manage && Boolean(accessToken)
   const sampleElapsed = mockFleet.enabled
     ? Math.max(0, performance.now() - (mockFleet.vehicles.entries[0]?.receivedAtClientMs ?? performance.now()))
@@ -90,7 +92,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
     })
   }
   return (
-    <section className="space-y-3 rounded-xl border border-slate-800 bg-slate-900/70 p-4">
+    <section className="space-y-3 pane p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
         <h2 className="text-sm text-slate-100">车辆 {vehicleId} · {mode === 'tasks' ? '持久任务' : mode === 'alerts' ? 'Monitor 事件' : 'Monitor 健康与数据运维'}</h2>
         <span className="text-xs text-amber-200">{preview ? '固定预览 · 不执行操作' : current ? '业务接口在线（不代表车端在线）' : '缓存 / 未收到数据'}</span>
@@ -114,7 +116,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
             <p className="mt-1 text-xs text-slate-400">Monitor 紧急停车要求：{data.health.payload.sample.message.require_emergency_stop === null ? '未知' : data.health.payload.sample.message.require_emergency_stop ? '是' : '否'}（仅状态，不是控制命令）</p>
             <p className="mt-1 text-xs text-slate-400">{data.health.payload.sample.message.passenger_msg}</p>
           </>}
-          <HealthChecks data={data} />
+          <DebugSection title="Monitor 检查明细"><HealthChecks data={data} /></DebugSection>
         </div>
         <Capacity data={data} elapsedMs={sampleElapsed} />
         {mode !== 'tasks' && <div className="space-y-2">
@@ -124,7 +126,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
             return <article className={box} key={event.event_id}>
               <p className="text-xs text-slate-200">{event.severity} · {event.fault_key} · {event.transition === 'recovered' ? '设备恢复' : event.transition === 'raised' ? '故障触发' : '严重度变化'}</p>
               <p className="mt-1 text-xs text-slate-400">{event.message} · {date(event.occurred_at_ms)}</p>
-              <p className="mt-1 text-xs text-slate-500">{event.event_id}</p>
+              <DebugSection title={event.fault_key}>{event.event_id}</DebugSection>
               {ack ? <p className="mt-2 text-xs text-sky-200">{ack.operator_id} 已确认 · {date(ack.acknowledged_at_ms)}</p>
                 : <button className={`${button} mt-2`} disabled={!manage || busy} onClick={() => {
                   if (accessToken) void act(async (signal) => {
@@ -156,13 +158,14 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
             <p className="mt-1 text-xs text-amber-200">{result
               ? result.status === 'succeeded' ? task.operation === 'query' ? '查询已回答 · 不代表运动完成' : '模拟等待已完成'
                 : statusLabels[result.status]
-              : '仅云端已落库 · 尚无设备回执'}{result && ` · 报告 #${result.report_sequence}`}</p>
+              : '仅云端已落库 · 尚无设备回执'}</p>
+            {result && <DebugSection title={task.request_id}>报告 #{result.report_sequence}</DebugSection>}
             <p className="mt-1 text-xs text-slate-400">{result?.reason} · 截止 {date(task.expires_at_ms)}</p>
-            {result?.mission_result && <div className="mt-2 text-xs text-slate-400">
+            {result?.mission_result && <DebugSection title={`Mission · ${task.request_id}`}>
               <p>Mission：{result.mission_result.outcome} · {result.mission_result.code} · {result.mission_result.reason}</p>
               <p>重试建议：{result.mission_result.retry_disposition ?? '未知'} · commit {result.mission_result.commit_sequence ?? '未知'} · {result.mission_result.terminal_disposition ?? '终态未知'}</p>
               <p>查询成功仅表示账本已回答，不代表原任务运动完成。</p>
-            </div>}
+            </DebugSection>}
           </article>)}
           {!data.tasks.length && <p className="text-xs text-slate-500">尚无持久任务。</p>}
         </>}
@@ -193,19 +196,20 @@ function HealthChecks({ data }: { data: VehicleData }) {
 function Capacity({ data, elapsedMs }: { data: VehicleData; elapsedMs: number }) {
   const cloud = data.capacity
   const device = data.diagnostics?.payload.store
-  const future = data.diagnostics && (data.diagnostics.payload.published_at_ms > data.server_time_ms + 100 ||
-    data.diagnostics.received_at_ms > data.server_time_ms + 100)
+  const future = data.diagnostics && (data.diagnostics.payload.published_at_ms > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs ||
+    data.diagnostics.received_at_ms > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs)
   const deviceAge = data.diagnostics
     ? Math.max(0, data.server_time_ms - data.diagnostics.payload.published_at_ms,
       data.server_time_ms - data.diagnostics.received_at_ms) + elapsedMs : null
   const warning = cloud.capacity_warning || (device && Math.max(device.outbox_retained, device.inbox_retained, device.faults_retained) >= device.capacity * 0.8)
-  return <div className={box}>
-    <p className="text-xs text-slate-200">容量与积压（保留记录不会自动删除）</p>
-    <p className="mt-1 text-xs text-slate-400">云端事件 {cloud.events_retained}/{cloud.events_capacity} · 未确认 {cloud.events_unacknowledged} · 任务 {cloud.tasks_retained}/{cloud.tasks_capacity} · 待处理 {cloud.tasks_pending} · 未知 {cloud.tasks_unknown}</p>
-    <p className="mt-1 text-xs text-slate-400">{device
-      ? `设备 outbox ${device.outbox_retained}/${device.capacity}（待传 ${device.outbox_pending}）· inbox ${device.inbox_retained}/${device.capacity}（待对账 ${device.inbox_pending}）· 故障键 ${device.faults_retained}/${device.capacity} · ${future ? '诊断时钟异常' : `快照至少 ${((deviceAge ?? 0) / 1000).toFixed(1)} 秒前`}`
-      : '尚无设备持久队列诊断，不能推断无积压。'}</p>
+  return <>
+    <DebugSection title="容量与积压（保留记录不会自动删除）">
+      <p className="mt-1 text-xs text-slate-400">云端事件 {cloud.events_retained}/{cloud.events_capacity} · 未确认 {cloud.events_unacknowledged} · 任务 {cloud.tasks_retained}/{cloud.tasks_capacity} · 待处理 {cloud.tasks_pending} · 未知 {cloud.tasks_unknown}</p>
+      <p className="mt-1 text-xs text-slate-400">{device
+        ? `设备 outbox ${device.outbox_retained}/${device.capacity}（待传 ${device.outbox_pending}）· inbox ${device.inbox_retained}/${device.capacity}（待对账 ${device.inbox_pending}）· 故障键 ${device.faults_retained}/${device.capacity} · ${future ? '诊断时钟异常' : `快照至少 ${((deviceAge ?? 0) / 1000).toFixed(1)} 秒前`}`
+        : '尚无设备持久队列诊断，不能推断无积压。'}</p>
+    </DebugSection>
     {warning && <p role="alert" className="mt-2 text-xs text-rose-300">保留容量已达 80%；请导出并执行经审核的备份/归档流程，达到上限将拒绝新写入。勿直接删除数据库或去重身份。</p>}
-  </div>
+  </>
 }
 export default VehicleDataPanel

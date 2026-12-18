@@ -58,30 +58,6 @@ type ControlTimingPolicy struct {
 	ContextTTLMS        int64 `json:"context_ttl_ms"`
 }
 
-// Single authoritative derivation from three primitives: tick cadence (50ms),
-// packet-drop pause budget (6 ticks = 300ms), and lock multiple (5x = 1500ms).
-func defaultControlTimingPolicy() ControlTimingPolicy {
-	const (
-		tickMS          int64 = 50
-		pauseDropFactor int64 = 6 // tolerates 5 consecutive Lossy drops
-		lockFactor      int64 = 5 // 5 * 300ms = 1500ms
-		mediaGraceMS    int64 = 5000
-		contextTTLMS    int64 = 5000
-	)
-	pauseMS := tickMS * pauseDropFactor
-	lockMS := pauseMS * lockFactor
-	return ControlTimingPolicy{
-		ControlTickMS:       tickMS,
-		WatchdogPauseMS:     pauseMS,
-		WatchdogLockMS:      lockMS,
-		RTCReconnectGraceMS: lockMS - pauseMS,
-		MediaPauseGraceMS:   mediaGraceMS,
-		ACKBudgetMS:         pauseMS * 2,
-		FeedbackTimeoutMS:   pauseMS*3 + tickMS*2,
-		ContextTTLMS:        contextTTLMS,
-	}
-}
-
 type DeviceControlContext struct {
 	VehicleID    string               `json:"vehicle_id"`
 	Revision     int64                `json:"revision"`
@@ -168,7 +144,7 @@ func handleDeviceControlContext(w http.ResponseWriter, r *http.Request) {
 			http.Error(w, "invalid receiver instance", 400)
 			return
 		}
-		if err := controlLeases.client.Set(r.Context(), receiverKey(state.VehicleID), instance, 5*time.Second).Err(); err != nil {
+		if err := controlLeases.client.Set(r.Context(), receiverKey(state.VehicleID), instance, time.Duration(timing.ReceiverTTLMS)*time.Millisecond).Err(); err != nil {
 			writeControlSessionError(w, err)
 			return
 		}

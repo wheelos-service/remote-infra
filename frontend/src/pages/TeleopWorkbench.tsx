@@ -1,3 +1,6 @@
+import { cameraInstruments } from '../lib/camera-state'
+import { ArrowLeft, ArrowUpRight, MapPinOff } from 'lucide-react'
+import { Battery, Connection } from '../components/VehicleStatus'
 import React from 'react'
 import type { FleetMap } from '../lib/fleet-map'
 import type { OverviewVehicle } from '../lib/fleet-overview'
@@ -28,34 +31,42 @@ const TeleopWorkbench: React.FC<TeleopWorkbenchProps> = ({
   runModeLabel = '模式未知', locationLabel = '位置未知',
   authenticated = false, busy = false, cameraView, controlPanel, videoStatus, observeOnly = false,
 }) => (
-  <div className="flex h-full min-h-[500px] flex-col gap-4" data-testid="remote-driving-workbench">
-    <header className="flex flex-wrap items-center justify-between gap-3">
-      <div className="flex flex-wrap items-center gap-3">
-        <button type="button" disabled={busy} onClick={onBack} className="rounded border border-slate-700 px-3 py-2 text-xs disabled:opacity-40">返回远程驾驶列表</button>
-        <h1 className="text-sm font-semibold text-slate-100">{vehicleId} · 远程驾驶工作台</h1>
-        <span className="text-xs text-slate-300">{row.online ? '在线' : '离线'} · {row.control}</span>
-        {!authenticated && <span className="text-xs text-amber-200">Mock 数据 · 视频未接入 · 不可控制</span>}
-      </div>
-      <button type="button" disabled={busy} onClick={onMonitor} className="text-xs text-sky-200 disabled:opacity-40">查看车辆监控</button>
+  <div className="driving" data-testid="remote-driving-workbench">
+    <header className="page-title">
+      <button type="button" disabled={busy} onClick={onBack} className="action"><ArrowLeft size={16} aria-hidden="true" />返回远程驾驶列表</button>
+      <h1>{vehicleId} · 远程驾驶工作台</h1>
+      <Connection online={row.online} />
+      <span>{row.control}</span>
+      {!authenticated && <span className="text-amber-200">模拟数据 · {videoStatus ?? '视频未接入'} · 不可控制</span>}
+      <button type="button" disabled={busy} onClick={onMonitor} className="action ml-auto">查看车辆监控<ArrowUpRight size={16} aria-hidden="true" /></button>
     </header>
-    {!row.online && <p role="status" className="text-xs text-amber-300">车辆离线，不能确认当前状态；视频未接入，控制不可用。</p>}
-    <dl aria-label="远程驾驶就绪状态" className="flex flex-wrap gap-x-6 gap-y-2 rounded-lg border border-slate-800 bg-slate-900/60 p-3 text-xs">
+    {!row.online && <p role="status" className="text-amber-300">
+      {authenticated ? '车辆遥测离线，不能确认当前车辆状态。'
+        : videoStatus ? '模拟上报暂停，当前状态已过期。' : '车辆离线，不能确认当前状态；视频未接入，控制不可用。'}
+    </p>}
+    <dl aria-label="远程驾驶就绪状态" className="readiness pane">
       {[
-        ['遥测', row.online ? authenticated ? '已连接' : 'Mock 正在更新' : '离线 / 未知'], ['视频', videoStatus ?? '未接入'],
+        ['遥测', row.online ? authenticated ? '已连接' : '模拟数据' : '离线 / 未知'], ['视频', videoStatus ?? '未接入'],
         ['控制权限', authenticated ? observeOnly ? '仅监看' : '可申请' : '未接入授权检查'],
         ['当前挡位', gear], ['控制', authenticated ? busy ? '控制会话进行中' : '未申请' : '不可用'],
-      ].map(([label, value]) => <div key={label} className="flex gap-2"><dt className="text-slate-500">{label}</dt><dd className="text-slate-300">{value}</dd></div>)}
+      ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}
     </dl>
-    {cameraView ?? <ThreeCameraView vehicleId={vehicleId} />}
-    {controlPanel}
-    <div className="grid gap-3 xl:grid-cols-[minmax(0,1fr)_280px]">
-      <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-300">
-        <p>{vehicleId} · {runModeLabel}</p>
-        <p className="mt-2">车速 {speedKph === undefined ? '未知' : `${speedKph.toFixed(1)} km/h`} · 电量 {batteryPercent === undefined ? '未知' : `${batteryPercent.toFixed(0)}%`}</p>
-        <p className="mt-2 text-slate-500">{locationLabel}</p>
+    {cameraView ?? <ThreeCameraView vehicleId={row.id} readings={cameraInstruments({ row, map }, performance.now())} />}
+    <div className={authenticated ? 'live-instruments' : 'drive-instruments'}>
+      {controlPanel}
+      <section className="pane">
+        <header className="pane-header flex-wrap">
+          <h2>车辆状态</h2><span>{vehicleId} · {runModeLabel}</span>
+        </header>
+        <dl className="vehicle-readings">
+          <div><dt>车速</dt><dd>{speedKph === undefined ? '未知' : <>{speedKph.toFixed(1)} <small>km/h</small></>}</dd></div>
+          <div><dt>挡位</dt><dd>{gear}</dd></div>
+          <div><dt>电量</dt><dd><Battery value={batteryPercent ?? null} /></dd></div>
+          <div><dt>定位状态</dt><dd>{locationLabel}</dd></div>
+        </dl>
+        {!map && <p className="map-notice"><MapPinOff size={16} aria-hidden="true" />地图暂不可用</p>}
       </section>
-      {map ? <VehicleBev map={map} row={row} compact />
-        : <section className="rounded-xl border border-slate-800 bg-slate-900/60 p-4 text-xs text-slate-400">地图暂不可用</section>}
+      {map && <VehicleBev map={map} row={row} compact />}
     </div>
   </div>
 )

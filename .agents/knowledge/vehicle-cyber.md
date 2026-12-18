@@ -48,7 +48,7 @@ and stage-by-stage exception tables, see
       never duplicate OAuth `client_credentials` token handshakes.
     - `ControlReceiver`: network & cryptographic verification (`session_id`,
       `vehicle_id`, `sender_id`, Ed25519 signature, anti-replay `seq`/`ts`,
-      `revision`, and two-stage watchdog: `300 ms -> PAUSED` requiring
+      `revision`, and two-stage watchdog: `1000 ms -> PAUSED` requiring
       neutral/brake `throttle == 0` recovery, `1500 ms -> LOCKED`). Returns
       `ACCEPTED` or `PAUSED` (never `APPLIED`).
     - `ControlService`: routes verified `ControlIntent` by `control_mode`
@@ -144,9 +144,14 @@ and stage-by-stage exception tables, see
 - Vehicle-side `control_mode` is `disabled | simulation | cyber`
   (default `disabled`). `simulation` never writes to Cyber; `cyber` publishes
   verified commands to `/apollo/teleop/control`.
-- Missing active remote commands for `> 300 ms`, session expiry/revocation, or
-  RTC loss while `ControlSource == REMOTE` immediately triggers
-  `SafetyOverride::HARD_ESTOP` in `Guardian`.
+- After 1000 ms without accepted commands, lock standby without publishing
+  brake, START or STOP. After START, require matching fresh native Guardian
+  and chassis AUTO or MANUAL feedback after the 150 ms takeover window to
+  rule out REMOTE. Otherwise hold 25% brake until recovery or 1500 ms lock.
+  After a successful recent pause hold, command timeout requests a bounded
+  stop to MANUAL. The receiver fences the lease even if the browser is offline.
+  Guardian independently hard-stops REMOTE if Cyber command age exceeds
+  1000 ms. Explicit operator stops and hardware fault arbitration remain active.
 - Reverse/Park/Drive gear transitions (`D <-> R`, `-> P`) are rejected unless
   `|speed_mps| <= 0.1 m/s` and `brake >= 10%`.
 - In `CanbusComponent::OnGuardianCommand`, preserve the upstream command's

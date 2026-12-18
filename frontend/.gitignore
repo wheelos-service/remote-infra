@@ -2,3 +2,7 @@ node_modules/
 dist/
 public/maps/
 *.tsbuildinfo
+
+test-results/
+playwright-report/
+/tests/**/*.png

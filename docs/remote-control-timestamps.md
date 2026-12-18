@@ -2,16 +2,24 @@
 
 Start with the **first fault** in the operator’s `teleop-diagnostics.json`. Match it to the same vehicle, control session, receiver instance, revision, and command sequence in the vehicle evidence. The Gateway grants and renews authority over HTTP. Signed commands and their feedback travel between browser and vehicle over LiveKit. A successful lease renewal and a vehicle command ACK therefore measure different paths.
 
+## Changing timing defaults
+
+Edit [timing.json](../teleop-gateway/internal/gateway/timing.json) and rebuild and deploy both the Gateway and dashboard. Both builds embed this public file. Running processes do not reload it. Keep secrets out of it.
+
+- `control` supplies the Gateway’s session and device policy and the dashboard’s fallback. Acquisition and renewal override browser defaults within `limits`. Keep feedback at least as long as the ACK deadline. Review safety limits separately from routine tuning.
+- `browser` sets local control deadlines. `camera` separates capture age, browser residence, continuous readiness, clock sampling and frame stalls. `telemetry` sets dashboard sample freshness. Durations are in milliseconds.
+- `CONTROL_LEASE_TTL_SECONDS` still overrides the Gateway’s `leaseMs`. Vehicle-side Apollo checks are independent.
+
 ## First-fault lookup
 
 | First symptom or reason | First comparison | What it isolates |
 | --- | --- | --- |
 | `stale_command` | At vehicle validation, compute **vehicle wall time in ms − signed `timestamp_ms`**. The receiver inspected accepts **−150 through +450 ms**, inclusive. | Below −150 means the stamp appears too far in the future. Above +450 means the command appears too old. Check clock offset and elapsed delivery time separately. |
 | `not_authorized` | Check receiver status, then vehicle steady `now − received` for that packet. A negative interval or one ≥250 ms fails this check. | An already locked or disabled receiver produces the same reason. A packet can also wait too long locally even with synchronized host clocks. |
-| `command_paused` / `command_timeout` | Vehicle steady time since receipt of the last **accepted** command. Default pause ≥300 ms, lock ≥1,500 ms. | Inspect the last advancing sequence, then browser dispatch gaps, loss, or intervening rejections. This watchdog starts after the first accepted command. |
+| `command_paused` / `command_timeout` | Vehicle steady time since receipt of the last **accepted** command. At ≥1,000 ms standby locks silently and active REMOTE pauses with 25% brake. Active lock starts at ≥1,500 ms. | Inspect the last advancing sequence, then browser dispatch gaps, loss, or intervening rejections. This watchdog starts after the first accepted command. |
 | `context_expired` / `authority_expired` | Vehicle context deadline = HTTP request start on vehicle steady clock + min(returned `ttl_ms`, context cap). Default cap 5,000 ms. | The response arrived after its deadline, or the installed context subsequently expired. Check context polling, HTTP duration, remaining lease TTL, and revision. |
-| `send_stalled` / `ack_timeout` | Browser time since send began ≥255 ms, or since oldest pending dispatch ≥600 ms by default. Compare `tick → sign → dispatch → published` and matching `ack`. | The former covers signing/publication. The latter covers forward delivery, vehicle handling, feedback delivery, and browser callback scheduling. |
-| `authority_or_feedback_timeout` | In order, check `lease_remaining_ms`, RTC reconnect interval (default 1,200 ms), then elapsed time since connection or last valid feedback. Initial feedback >5,000 ms, subsequent feedback >1,000 ms by default. | The fault code is shared. Repeated feedback can keep the feedback timer healthy while the accepted sequence stops advancing. |
+| `send_stalled` / `ack_timeout` | Browser time since send began ≥255 ms, or since oldest pending dispatch ≥1,500 ms by default. Compare `tick → sign → dispatch → published` and matching `ack`. | The former covers signing/publication. The latter covers forward delivery, vehicle handling, feedback delivery, and browser callback scheduling. |
+| `authority_or_feedback_timeout` | In order, check `lease_remaining_ms`, RTC reconnect interval (default 1,200 ms), then elapsed time since connection or last valid feedback. Initial feedback >5,000 ms, subsequent feedback ≥1,500 ms by default. | The fault code is shared. Repeated feedback can keep the feedback timer healthy while the accepted sequence stops advancing. |
 | Three moving cameras, request disabled, or `media_lost` | Compare `presented`, `verified`, age percentiles, and `longest_gap_ms` **per camera**. Also check `receiver_ttl_ms` and `control_request_blocker`. | Zero verified samples leaves source age unknown. Expired heartbeat, missing frame metadata, expired clock sample, and a lease/handover blocker have different remedies. |
 | Guardian `remote_cmd_timeout` or Canbus freshness fault after an ACK | Follow the accepted sequence into the Cyber command, then inspect Guardian’s selected source stamp and Canbus’s reported source age or last valid receive age. | Locates a downstream failure after receiver acceptance. An ACK alone cannot show when the chassis acted. |
 | Handover still pending | Inspect edge revocation and the first Guardian and chassis samples after the fence. | A browser poll timeout ends its wait. The vehicle needs fresh evidence of exit before physical handover can be confirmed. |
@@ -45,7 +53,7 @@ Numbers above are defaults unless identified as receiver checks. Save the acquir
 | Stage | Timestamp to follow | Diagnostic use |
 | --- | --- | --- |
 | Edge → `/apollo/teleop/control` | `header.timestamp_sec` is vehicle Unix time at Cyber publication in seconds. `header.sequence_num` belongs to the Cyber publisher. | Use the edge’s accepted-sequence/Cyber-sequence correlation where available. `latency_stats.total_time_ms` measures local publisher work from steady-clock entry to measurement. It excludes browser signing and network transit. |
-| Guardian arbitration | Compares selected input `header.timestamp_sec` against vehicle `now_sec`. Freshness uses signed age in ms and checks both past and future limits. | The inspected Guardian config uses 150 ms for remote takeover, 300 ms for ongoing remote commands, 200 ms each for auto commands and planning, and 100 ms for chassis. Inspect the input named in the fault. |
+| Guardian arbitration | Compares selected input `header.timestamp_sec` against vehicle `now_sec`. Freshness uses signed age in ms and checks both past and future limits. | The inspected Guardian config uses 150 ms for remote takeover, 1,000 ms for ongoing remote commands, 100 ms for auto commands, 200 ms for planning, and 100 ms for chassis. Inspect the input named in the fault. |
 | Guardian → Canbus | `GuardianCommand.source_timestamp_sec` preserves the selected upstream stamp. Guardian also emits its own publication header. Canbus restores the source stamp into the selected control command and converts seconds to microseconds for its freshness monitor. | Read Canbus’s reason and reported `timeout_ms`. An old or future source stamp concerns command production. `last_rx_age_ms` measures the interval since the last valid command received. A recently published Guardian envelope can carry an old source. |
 | Physical handover | Vehicle records a steady-clock fence and a wall-ms fence at revocation. Each Guardian status and chassis sample has a steady receive time and a wall source stamp. | Both times must be strictly after their respective fences, no later than their respective current times, and at most 1 s old. Check native producers and agreement on manual/auto mode. The browser polls every 200 ms for up to 10 s. |
 
@@ -58,8 +66,8 @@ Vehicle source locations in Apollo are `modules/teleop/src/control/{control_rece
 | Capture and encode | GStreamer PTS is a stream timestamp. Apollo converts PTS through the segment to running time, adds pipeline base time, and obtains `capture_monotonic_us` on a supported monotonic pipeline. Encoded `timestamp_us` is media timing. `capture_time_us` is the separate wall-clock field carried as `user_timestamp_us`. The physical-camera freshness calculation uses the monotonic field. |
 | Map capture to the Gateway | The vehicle worker samples bench-clock. For a matching sample, let `d` be whole milliseconds from vehicle steady receipt of the sample to capture. For 0 ≤ d ≤ 15,000, the encoded lower bound is `elapsed_ms + d − (floor(d / 1000) + 1)`. The worker attaches camera ID, epoch, stamp, and CRC to frame metadata. Generated bench frames can carry the stamp optically. |
 | Identify the displayed frame | The browser uses the frame callback’s `rtpTimestamp` to look up metadata on that track. RTP timestamps identify media frames within a stream. `presentedFrames` counts presentation progress. For physical video check metadata negotiation, especially `CAP_PACKET_TRAILER`, and camera ID, epoch, and CRC. |
-| Verify source age | Browser samples bench-clock with monotonic `started` and `received`. At callback time `now`, the upper age bound in ms is `elapsed_ms + 1.001 × (now − started) + 2 − stamp`. Require ordered times, a clock sample at most 15 s old, and **0 ≤ bound < 1,000 ms**. Each of three current tracks needs 1,000 ms of continuous valid evidence. Duplicate stamps cannot extend a deadline. |
-| Isolate browser delay | `receiveTime`, `presentationTime`, and callback time are browser-local ms. Local residence is the maximum of zero, presentation minus receipt, and callback minus receipt. A large value points to delay after reception. For rising source age with low local residence, inspect capture, encode, transport, and clock samples upstream. |
+| Verify source age | Browser samples bench-clock with monotonic `started` and `received`. At callback time `now`, the upper age bound in ms is `elapsed_ms + 1.001 × (now − started) + 2 − stamp`. Require ordered times, a clock sample at most 15 s old, and **0 ≤ bound < 2,000 ms**. Each of three current tracks needs 2,000 ms of continuous valid evidence. Duplicate stamps cannot extend a deadline. |
+| Isolate browser delay | `receiveTime`, `presentationTime`, and callback time are browser-local ms. Local residence is the maximum of zero, presentation minus receipt, and callback minus receipt. Driving accepts up to 2,000 ms of local residence. A large value points to delay after reception. For rising source age with low local residence, inspect capture, encode, transport, and clock samples upstream. |
 | Read the export | `camera_windows[].start_ms` is browser monotonic, `duration_ms` is window length, and `longest_gap_ms` is a presentation gap that can include startup. Read `verified` alongside `age_p50_ms`, `age_p95_ms`, `age_p99_ms`, and `age_max_ms`. Null with zero verified means the window contains no measured source-age bound. |
 
 [Capture mapping](https://github.com/wheelos/apollo-base/commit/e5a89a1f1931c558f592610c358a99c117bca906) · [Worker stamp and IPC](https://github.com/wheelos/sdk-kit/commit/e64b6786ef392dd6ef8964fb2c24eb6951156865) · [Browser age calculation](../frontend/src/lib/bench-camera.ts) · [Three-track gate](../frontend/src/hooks/use-bench-cameras.ts) · [Browser residence](../frontend/src/lib/camera-feed.ts)
@@ -75,6 +83,34 @@ The directory client adds elapsed browser monotonic time since fetch start to it
 1. Export `teleop-diagnostics.json` promptly while the controller is available. Keep the UTC interval, vehicle ID, deployed revisions, receiver mode, session/revision, applicable timing policy, and relevant Gateway and vehicle log lines. The control trace retains 128 events. The export can have empty `events` after controller teardown even when camera windows remain. Retain only timing and identity fields from API responses, which can also contain tokens.
 2. Sort `events` and `timeline_events` by `monotonic_ms` within **one tab**. For an approximate UTC join to logs use `time_origin_ms + monotonic_ms`. For durations subtract monotonic readings directly. A change in `wall_elapsed_delta_ms` shows browser wall elapsed time diverging from monotonic elapsed time since trace start. It does not identify the vehicle’s clock offset.
 3. For suspected skew, bracket a remote wall-clock sample with local wall send and receive times. With stable clocks, **remote minus local** lies between `remote − local_receive` and `remote − local_send`. Repeat near the incident on Gateway and vehicle against the same reference, retaining the interval widths. A later NTP status cannot establish the offset at the incident time.
-4. State what the evidence resolves. For example, a dispatch at browser 12,000 ms, repeated feedback with the previous accepted sequence, and `ack_timeout` at 12,605 ms establish a missed 600 ms ACK budget. Vehicle rejection or receipt evidence for that sequence is needed to distinguish forward loss, receiver rejection, or delayed feedback. Browser diagnostics omit the signed wall stamp and per-command vehicle receive time, so the export alone cannot reconstruct one-way command latency.
+4. State what the evidence resolves. For example, a dispatch at browser 12,000 ms, repeated feedback with the previous accepted sequence, and `ack_timeout` at 13,505 ms establish a missed 1,500 ms ACK budget. Vehicle rejection or receipt evidence for that sequence is needed to distinguish forward loss, receiver rejection, or delayed feedback. Browser diagnostics omit the signed wall stamp and per-command vehicle receive time, so the export alone cannot reconstruct one-way command latency.
 
 [Diagnostic export](../frontend/src/pages/DrivingControlPanel.tsx) · [Timeline buffer](../frontend/src/lib/teleop-diagnostics.ts)
+
+
+### Command loss and Guardian ordering
+
+The receiver schedules its watchdog from the last accepted packet’s steady
+receipt time. Guardian checks the Cyber header independently. At exactly
+1,000 ms the previous command is still fresh. The PAUSED hold must arrive
+before Guardian observes an age above 1,000 ms. There is no guaranteed
+scheduling margin. Verify both timestamps and the first hold arrival under
+load in simulation before restarting vehicle services. A late or missing
+hold during REMOTE must still trigger HARD_ESTOP.
+
+After a START request, only matching native Guardian and Canbus feedback
+(AUTO or MANUAL) sampled after the 150 ms takeover window permits silent
+timeout. Missing, stale or inconsistent feedback keeps the safety response
+armed. A timeout fences the session until new authority is granted.
+
+At 1,500 ms of client silence, the receiver locks the revision. If the last
+PAUSED brake hold was written successfully less than 1,000 ms ago, Teleop
+requests stationary release. Guardian maintains braking, requests MANUAL
+at standstill and waits for chassis confirmation. Missing or stale chassis
+feedback, faults and the release deadline (default 5 seconds) retain emergency
+protection. A skipped or failed hold keeps the emergency STOP path.
+
+The receiver requests lease release on its next matching ACTIVE context poll.
+The Gateway enters PENDING. Reconnection cannot revive the locked revision.
+The dashboard waits for confirmation for the same session. If the Gateway
+is unreachable, local braking proceeds independently and the lease can expire.

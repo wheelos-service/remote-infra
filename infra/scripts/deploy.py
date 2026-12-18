@@ -53,6 +53,7 @@ LOCAL = False
 MEDIA = False
 LAN_DOMAIN = False
 DASHBOARD_SESSION_HOURS = 7 * 24
+DASHBOARD_REFRESH_HOURS = 30 * 24
 RELEASE_IMAGES = None
 
 
@@ -239,6 +240,14 @@ def prepare(state):
     }
     if not LOCAL and not PUBLIC_TLS:
         env["SSL_CERT_FILE"] = "/run/auth/root.crt"
+    frontend_files = [volume("runtime-config.js", "/usr/share/nginx/html/runtime-config.js")]
+    layouts = state / "gamepad-layouts.json"
+    if layouts.exists():
+        if layouts.is_symlink() or not layouts.is_file():
+            raise ValueError("gamepad-layouts.json must be a regular public file")
+        json.loads(layouts.read_text())
+        layouts.chmod(0o644)
+        frontend_files.append(volume(layouts.name, "/usr/share/nginx/html/gamepad-layouts.json"))
     services = {
         "postgres": {
             "image": "postgres:16-alpine",
@@ -287,7 +296,7 @@ def prepare(state):
         "frontend": {
             "image": PROJECT + "-frontend:local",
             "build": {"context": str(ROOT), "dockerfile": "frontend/Dockerfile"},
-            "volumes": [volume("runtime-config.js", "/usr/share/nginx/html/runtime-config.js")],
+            "volumes": frontend_files,
         },
         "caddy": {
             "image": "caddy:2-alpine",
@@ -457,7 +466,8 @@ def configure(state, values):
         "owner": "admin", "name": TENANT + "-browser",
         "displayName": "Teleop", "organization": organization["name"],
         "cert": "cert-built-in", "clientId": values["browser_id"],
-        "grantTypes": ["authorization_code"], "tokenFormat": "JWT",
+        "grantTypes": ["authorization_code", "refresh_token"], "refreshExpireInHours": DASHBOARD_REFRESH_HOURS,
+        "tokenFormat": "JWT",
         "expireInHours": DASHBOARD_SESSION_HOURS,
         "cookieExpireInHours": DASHBOARD_SESSION_HOURS,
         "enablePassword": True, "enableSignUp": True, "disableSelfSignup": True,
@@ -496,6 +506,8 @@ def configure_dashboard_session(state, values):
     if not isinstance(application, dict) or any(application.get(k) != v for k, v in identity.items()):
         raise RuntimeError("dashboard application identity mismatch; session policy unchanged")
     desired = {"expireInHours": DASHBOARD_SESSION_HOURS,
+               "grantTypes": ["authorization_code", "refresh_token"],
+               "refreshExpireInHours": DASHBOARD_REFRESH_HOURS,
                "cookieExpireInHours": DASHBOARD_SESSION_HOURS}
     if all(application.get(k) == v for k, v in desired.items()):
         return
@@ -551,7 +563,7 @@ def verify(state, values, login=True):
         "grant_type": "authorization_code", "client_id": values["browser_id"],
         "code": code, "code_verifier": verifier, "redirect_uri": APP + "/",
     }, admin=False, form=True)
-    if not token.get("access_token"):
+    if not token.get("access_token") or not token.get("refresh_token"):
         raise RuntimeError("actual PKCE exchange failed; response withheld")
     claims_raw = token["access_token"].split(".")[1]
     claims = json.loads(base64.urlsafe_b64decode(claims_raw + "=" * (-len(claims_raw) % 4)))

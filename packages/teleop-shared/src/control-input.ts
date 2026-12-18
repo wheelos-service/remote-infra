@@ -31,6 +31,7 @@ type Options = {
     onChange: (state: InputState) => void;
     onError: (error: unknown) => void;
     allowVehicleActions?: boolean;
+    requireEmergencyConfirmation?: boolean;
 };
 
 /** One scheduler for keyboard and gamepad input; no queued movement backlog. */
@@ -122,12 +123,13 @@ export class ControlInput {
         this.blocked = false;
         this.keyboardEnabled = false;
         this.gamepadEnabled = false;
-        this.emergencyLatched = false;
+        if (!this.options.requireEmergencyConfirmation) this.emergencyLatched = false;
         this.available = available;
         this.report(available ? '控制会话已就绪' : '控制不可用');
     }
 
     setKeyboardEnabled(enabled: boolean): void {
+        if (enabled && this.emergencyLatched && this.options.requireEmergencyConfirmation) return;
         if (!this.available) return;
         this.clearMovement();
         this.pressed.clear();
@@ -163,6 +165,7 @@ export class ControlInput {
     }
 
     setGamepadEnabled(enabled: boolean): void {
+        if (enabled && this.emergencyLatched && this.options.requireEmergencyConfirmation) return;
         if (!this.available) return;
         this.suspend();
         if (enabled) this.emergencyLatched = false;
@@ -247,6 +250,11 @@ export class ControlInput {
         this.blocked = false;
         this.dispatch({mode: 'high_level', action});
         this.report(`已发送请求：${vehicleActionLabels[action]}；以底盘挡位/模式反馈为准`);
+    }
+
+    confirmEmergencyRecovery(): void {
+        this.emergencyLatched = false;
+        this.report('紧急状态已解除，等待接管');
     }
 
     emergencyStop(): void {

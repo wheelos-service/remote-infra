@@ -27,6 +27,23 @@ class DeploymentTest(unittest.TestCase):
                                              auth_domain=None, project=None, media_ip=None,
                                              acme_email=None, acme_staging=None), **kwargs))
 
+    def test_public_gamepad_layout_override_is_optional_and_preserved(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            def mounts():
+                deploy.prepare(state)
+                return json.loads((state / 'compose.json').read_text())['services']['frontend']['volumes']
+            initial = mounts()
+            layouts = state / 'gamepad-layouts.json'
+            config = json.loads((ROOT / 'frontend/public/gamepad-layouts.json').read_text())
+            config['profiles'][0]['mapping']['resetButton'] = 4
+            layouts.write_text(json.dumps(config))
+            self.assertEqual(mounts(), initial + [f'{layouts}:/usr/share/nginx/html/gamepad-layouts.json:ro'])
+            self.assertEqual(json.loads(layouts.read_text()), config)
+            layouts.write_text('broken')
+            with self.assertRaises(ValueError):
+                mounts()
+
     def test_prebuilt_release_never_builds_or_pulls_and_preserves_local_secrets(self):
         images = {name: f'teleop-{name}:1.0.0-rc1-amd64' for name in
                   ('gateway', 'frontend', 'postgres', 'redis', 'casdoor', 'livekit', 'caddy',

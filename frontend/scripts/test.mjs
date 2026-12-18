@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as esbuild from 'esbuild'
@@ -29,6 +30,7 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/camera-view.ts', out: 'camera-view' },
     { in: 'src/lib/bench-camera.ts', out: 'bench-camera' },
     { in: 'src/lib/camera-feed.ts', out: 'camera-feed' },
+    { in: 'src/lib/camera-state.ts', out: 'camera-state' },
     { in: 'src/lib/fleet-map.ts', out: 'fleet-map' },
     { in: 'src/lib/mock-fleet.ts', out: 'mock-fleet' },
     { in: 'src/lib/teleop-config.ts', out: 'teleop-config' },
@@ -64,8 +66,12 @@ const { ControlSessionClient, isControlReady } = controlSession
 const controlSafety = await loadBundle('control-safety')
 const { CONTROL_TIMING } = await loadBundle('control-timing')
 const controlInput = await loadBundle('control-input-adapter')
+const layoutConfig = JSON.parse(readFileSync(new URL('../public/gamepad-layouts.json', import.meta.url), 'utf8'))
+const layouts = controlInput.parseGamepadLayouts(layoutConfig)
+const v2GamepadMapping = layouts[0].mapping
 const cameraView = await loadBundle('camera-view')
 const cameraFeed = await loadBundle('camera-feed')
+const { cameraInstruments, cameraSample, decodeCameraState, displayChassisDeadline } = await loadBundle('camera-state')
 const fleetMap = await loadBundle('fleet-map')
 const mockFleet = await loadBundle('mock-fleet')
 const dashboard = await loadBundle('dashboard-data')
@@ -210,6 +216,37 @@ test('lane sampling follows arc length and rejects zero-length routes and invali
   assert.throws(() => fleetMap.lanePosition([[1, 1], [1, 1]], 0))
 })
 
+test('yard preview follows the clips through acceleration, braking, a pending shift and reverse', () => {
+  const { yardMap, yardSample } = mockFleet
+  fleetMap.fleetMapSchema.parse(yardMap)
+  const started = 1_793_333_000_000
+  function at(ms) {
+    const sample = yardSample(ms)
+    const fleet = mockFleet.createMockFleet(yardMap, ms, started, ms, sample)
+    assert.equal(fleet.entries.length, 1)
+    const row = fleetOverview.overviewVehicle(fleet.entries[0], undefined, yardMap, ms)
+    assert.equal(row.gear, sample.actualGear)
+    assert.equal(row.speed, sample.speed * 3.6)
+    assert.deepEqual(row.position, sample.position)
+    return { ...row, request: sample.requestedGear }
+  }
+  const start = at(0)
+  assert.deepEqual(start.pedals, { throttle: 64, brake: 0 })
+  assert.equal(at(3500).speed, 14.4)
+  assert.deepEqual(at(6900).pedals, { throttle: 0, brake: 72 })
+  const shift = at(7600)
+  assert.equal(shift.speed, 0)
+  assert.equal(shift.gear, 'D')
+  assert.equal(shift.request, 'R')
+  assert.deepEqual(shift.position, at(8000).position)
+  const reverse = at(11500)
+  assert.equal(reverse.request, 'R')
+  assert.equal(reverse.gear, 'R')
+  assert.equal(reverse.speed, -14.4)
+  assert.ok(reverse.position.y < shift.position.y)
+  assert.deepEqual(yardSample(16000), yardSample(0))
+})
+
 test('dynamic fleet uses actual map coordinates with independent fresh, stale, offline and restarted streams', () => {
   const started = 1_793_333_000_000
   const before = mockFleet.createMockFleet(demoMap, 0, started, 0)
@@ -296,6 +333,134 @@ test('backup alert/task adapters preserve recovery and unknown outcomes and hand
   assert.match(dashboard.dashboardDetails(undefined).diagnosis, /不能推断健康/)
   assert.deepEqual(dashboard.dashboardAlerts({}), [])
   assert.deepEqual(dashboard.dashboardTasks({}), [])
+})
+
+test('chassis pedals distinguish zero, missing and out-of-range values independently', () => {
+  const read = (throttle, brake) => telemetry.readPedals({ throttle_percentage: throttle, brake_percentage: brake })
+  assert.deepEqual(read(0, 100), { throttle: 0, brake: 100 })
+  assert.deepEqual(read(100, 0), { throttle: 100, brake: 0 })
+  assert.deepEqual(read(21.25, 4.5), { throttle: 21.25, brake: 4.5 })
+  for (const missing of [undefined, null, NaN, Infinity, -1, 100.01, '0']) {
+    assert.deepEqual(read(missing, 0), { throttle: null, brake: 0 })
+    assert.deepEqual(read(37, missing), { throttle: 37, brake: null })
+  }
+  const vehicle = mockFleet.createMockFleet(demoMap, 1000, 1_793_333_000_000, 1000).entries[0]
+  const pedalsAt = now => fleetOverview.overviewVehicle(vehicle, undefined, demoMap, now).pedals
+  assert.deepEqual(pedalsAt(1000), { throttle: 10, brake: 0 })
+  assert.deepEqual(pedalsAt(7000), { throttle: null, brake: null })
+})
+
+test('HUD expiry includes transport and source age without depending on a control session', () => {
+  assert.equal(displayChassisDeadline(1000, 0, 1000, 1000, 20), 520)
+  assert.equal(displayChassisDeadline(900, 50, 1000, 1100, 20), 320)
+  assert.equal(displayChassisDeadline(975, 175, 1000, 1100, 20), 245)
+  assert.equal(displayChassisDeadline(501, 0, 1000, 1000, 20), 21)
+  assert.equal(displayChassisDeadline(500, 0, 1000, 1000, 20), 0)
+  for (const bad of [null, undefined, Infinity, NaN, '1000']) {
+    assert.equal(displayChassisDeadline(bad, 0, 1000, 1000, 20), 0)
+    assert.equal(displayChassisDeadline(1000, bad, 1000, 1000, 20), 0)
+    assert.equal(displayChassisDeadline(1000, 0, bad, 1000, 20), 0)
+  }
+  assert.equal(displayChassisDeadline(1001, 0, 1000, 1000, 20), 0)
+  assert.equal(displayChassisDeadline(1000, 0, 1001, 1000, 20), 0)
+  assert.equal(displayChassisDeadline(1000, -1, 1000, 1000, 20), 0)
+})
+
+test('RTC camera state reads measured chassis percentages independently of gear and desired commands', () => {
+  const entry = mockFleet.createMockFleet(demoMap, 0, 1_793_333_000_000, 0).entries[0]
+  const packet = { schema_version: 2, type: 'vehicle.state', telemetry: entry.state, sources_omitted: true }
+  const decode = (value, previous) => decodeCameraState(new TextEncoder().encode(JSON.stringify(value)), entry.vehicle_id, previous)
+  const message = {
+    speed_mps: 5, gear_location: null, throttle_percentage: 26.5, brake_percentage: 0,
+    throttle_percentage_cmd: 95, brake_percentage_cmd: 81, throttle: 100, brake: 90,
+    steering_percentage: 105, battery_soc_percentage: -1,
+  }
+  entry.state.chassis.message = message
+  const sample = decode(packet)
+  const readings = () => fleetOverview.chassisReadings(decode(packet).telemetry.chassis.message)
+  assert.equal(readings().gear, '—')
+  assert.equal(readings().speed, 18)
+  assert.equal(readings().battery, null)
+  assert.deepEqual(readings().pedals, { throttle: 26.5, brake: 0 })
+  assert.equal(sample.telemetry.chassis.message.throttle_percentage_cmd, undefined)
+  delete message.throttle_percentage
+  message.brake_percentage = 39.25
+  assert.deepEqual(readings().pedals, { throttle: null, brake: 39.25 })
+  message.throttle_percentage = 100
+  message.brake_percentage = 101
+  assert.deepEqual(readings().pedals, { throttle: 100, brake: null })
+  assert.equal(decode(packet, sample), undefined, 'duplicate does not refresh age')
+  entry.state.sequence++
+  assert.ok(decode(packet, sample))
+  entry.state.published_at_ms--
+  assert.equal(decode(packet, sample), undefined)
+  assert.equal(decode({ ...packet, type: 'vehicle.control.feedback.v2' }), undefined)
+  assert.equal(decode({ ...packet, schema_version: 3 }), undefined)
+  assert.equal(decode({ ...packet, telemetry: { ...entry.state, vehicle_id: 'other' } }), undefined)
+  assert.equal(decodeCameraState(new Uint8Array(16385), entry.vehicle_id), undefined)
+  assert.equal(decodeCameraState(Uint8Array.of(0xff, 0xfe), entry.vehicle_id), undefined)
+})
+
+test('the camera clock expires each sample separately and compares source times across transports', () => {
+  const t = 1_793_333_000_000
+  const entry = mockFleet.createMockFleet(demoMap, 0, t, 0).entries[0]
+  const rtc = mockFleet.createMockFleet(demoMap, 100, t, 100).entries[0].state
+  rtc.stream_id = 'room-stream'
+  rtc.localization.age_ms = 480
+  const camera = { receivedAt: 105, telemetry: rtc }
+  assert.equal(cameraSample(camera, entry, 'chassis', 130).fresh, true)
+  assert.equal(cameraSample(camera, entry, 'localization', 130).fresh, false)
+  assert.equal(cameraSample(camera, entry, 'chassis', 600).fresh, false, 'delivery delay counts')
+  assert.equal(cameraSample(camera, undefined, 'chassis', 140), undefined)
+  assert.equal(cameraSample(camera, { ...entry, vehicle_id: 'different' }, 'chassis', 140), undefined)
+  entry.state.chassis.source_timestamp_ms = t + 150
+  assert.equal(cameraSample(camera, entry, 'chassis', 160), undefined, 'newer directory sample wins')
+  entry.state.chassis.source_timestamp_ms = t
+  rtc.chassis.source_timestamp_ms = null
+  assert.equal(cameraSample(camera, entry, 'chassis', 160).fresh, false)
+  rtc.chassis.source_timestamp_ms = t + 101
+  assert.equal(cameraSample(camera, entry, 'chassis', 160).fresh, false)
+})
+
+test('the workbench expires directory readings even when the next poll is blocked', () => {
+  const entry = mockFleet.createMockFleet(demoMap, 0, 1_793_333_000_000, 0).entries[0]
+  entry.state.chassis.age_ms = 1000
+  const row = fleetOverview.overviewVehicle(entry, undefined, undefined, 0)
+  const at = now => cameraInstruments({ row, entry }, now)
+  assert.equal(at(0).expires, 4001)
+  assert.equal(at(4000).row.speed, 7.2)
+  assert.equal(at(4001).row.speed, null)
+  assert.equal(at(4001).expires, 5001)
+  assert.equal(at(5001).locationFresh, false)
+  assert.equal(at(5001).expires, 10001)
+  assert.equal(at(10001).online, false)
+  assert.equal(at(10001).expires, Infinity)
+})
+
+test('the dial follows the newest chassis sample across rooms and keeps the local request independent', () => {
+  const t = 1_793_333_000_000
+  const entry = mockFleet.createMockFleet(demoMap, 0, t, 0).entries[0]
+  const row = fleetOverview.overviewVehicle(entry, undefined, undefined, 0)
+  const telemetry = mockFleet.createMockFleet(demoMap, 200, t, 200).entries[0].state
+  telemetry.chassis.message = { speed_mps: 5, gear_location: 'GEAR_DRIVE', brake_percentage: 64 }
+  const camera = { receivedAt: 220, telemetry }
+  const session = {
+    sourceTimeMs: t + 100, validUntilMs: 600, requestedGear: 'R', actualGear: 'N', speedKph: 4,
+    pedals: { throttle: 88, brake: 0 },
+  }
+  const at = now => cameraInstruments({ row, entry, camera, session }, now)
+  assert.equal(at(300).requestedGear, 'R')
+  assert.equal(at(300).row.gear, 'D')
+  assert.equal(at(300).row.speed, 18)
+  assert.deepEqual(at(300).row.pedals, { throttle: null, brake: 64 })
+  session.sourceTimeMs = t + 310
+  session.validUntilMs = 810
+  assert.equal(at(330).row.gear, 'N')
+  assert.deepEqual(at(330).row.pedals, session.pedals)
+  assert.equal(at(810).row.speed, null)
+  assert.deepEqual(at(810).row.pedals, { throttle: null, brake: null }, 'no stale measurements or earlier directory values')
+  assert.equal(at(810).requestedGear, 'R', 'the operator request is not a measurement')
+  assert.equal(cameraInstruments({ row, entry, session }, 810).chassisFresh, false)
 })
 
 test('overview counts driving mode independently of motion, health and remote control occupancy', () => {
@@ -480,7 +645,16 @@ test('developer map preserves metric aspect ratio and prioritizes selected label
   assert.equal(fleetOverview.markerLabels([{ ...rows[0], position: { x: 1e9, y: 1e9 } }], view, 800, 400, 'sim-001')[0].label, undefined)
   const shown = labels.filter((value) => value.label)
   for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
-    assert.ok(Math.abs(shown[i].label.x - shown[j].label.x) >= 112 || Math.abs(shown[i].label.y - shown[j].label.y) >= 27)
+    assert.ok(Math.abs(shown[i].label.x - shown[j].label.x) >= fleetOverview.markerSize.width ||
+      Math.abs(shown[i].label.y - shown[j].label.y) >= fleetOverview.markerSize.height)
+  }
+  for (const width of [280, 320, 390, 800]) {
+    const center = fleetOverview.markerLabels(rows, view, width, 300, 'sim-007')[0]
+    assert.equal(center.row.id, 'sim-007')
+    assert.deepEqual(center.position, { x: width / 2, y: 150 })
+    assert.ok(center.label.x >= 0 && center.label.x + fleetOverview.markerSize.width <= width)
+    assert.ok(Math.abs(center.label.x + fleetOverview.markerSize.width / 2 - center.position.x) >= fleetOverview.markerSize.width / 2 + 20 ||
+      Math.abs(center.label.y + fleetOverview.markerSize.height / 2 - center.position.y) >= fleetOverview.markerSize.height / 2 + 20)
   }
 })
 
@@ -545,9 +719,9 @@ test('shared input converts normalized intent to v2 integers without enabling le
   }
   assert.throws(() => convert({ mode: 'low_level', steering: 0, throttle: 0.5, brake: 0.5, direction: 1 }))
   assert.throws(() => convert({ mode: 'low_level', steering: 0, throttle: 0.0001, brake: 0.0001, direction: 1 }))
-  assert.equal(controlInput.v2GamepadMapping.autoEnterButton, -1)
-  assert.equal(controlInput.v2GamepadMapping.gearCycleButton, 6)
-  assert.equal(controlInput.v2GamepadMapping.requestControlButton, 7)
+  assert.equal(v2GamepadMapping.autoEnterButton, -1)
+  assert.equal(v2GamepadMapping.gearCycleButton, 6)
+  assert.equal(v2GamepadMapping.requestControlButton, 7)
 })
 
 test('v2 input capability gate stops held movement instead of passing gear or mode through', async () => {
@@ -586,7 +760,7 @@ test('shared gamepad uses the v2 adapter and centering neutralizes propulsion', 
   }
   try {
     input.setAvailable(true)
-    monitor.setMapping(controlInput.v2GamepadMapping)
+    monitor.setMapping(v2GamepadMapping)
     monitor.poll([pad], true)
     monitor.confirmMapping(true)
     monitor.poll([pad], true)
@@ -775,7 +949,7 @@ test('Data preview renders Monitor and task panels with every mutation disabled 
         export const render = (mode) => renderToStaticMarkup(<MockFleetProvider><Panel vehicleId="car-test" preview mode={mode} /></MockFleetProvider>);`,
       resolveDir: process.cwd(), loader: 'tsx',
     },
-    bundle: true, format: 'cjs', platform: 'node', write: false,
+    bundle: true, format: 'cjs', platform: 'node', write: false, jsx: 'automatic',
   })
   const module = { exports: {} }
   new Function('require', 'module', 'exports', outputFiles[0].text)(createRequire(import.meta.url), module, module.exports)
@@ -803,6 +977,12 @@ test('v2 canonical signing rejects float and conflicting pedal commands', () => 
   }
   assert.equal(new TextDecoder().decode(controlProtocol.controlSignBytes(payload)),
     `[2,"control","car-test","session-test","browser-test","${'a'.repeat(32)}",1,1,1700000000000,-100,100,0,-1]`)
+  const reset = { ...controlProtocol.neutralCommand, guardian_reset: true }
+  assert.match(new TextDecoder().decode(controlProtocol.controlSignBytes({ ...payload, command: reset })), /,0,0,0,0,"guardian_reset"\]$/)
+  for (const extra of [{ steering: 1 }, { throttle: 1 }, { direction: 1 }, { brake: 1 },
+    { gear_request: 'D', brake: 20 }, { service_brake: true, brake: 10 }, { guardian_reset: false }]) {
+    assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...reset, ...extra } }))
+  }
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, throttle: 0.1 } }))
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, throttle: 101 } }))
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, brake: 1 } }))
@@ -1193,16 +1373,18 @@ test('camera hook separates transport and fresh frames and ignores old Room even
             export const useEffect = fn => { globalThis.__videoHookHarness.effects.push(fn) }
           `, loader: 'js' }
           if (args.path === 'livekit-client') return { contents: `
+            export const DataPacket_Kind = { RELIABLE: 0, LOSSY: 1 }
             export const Track = { Kind: { Video: 'video' } }
             export const DisconnectReason = { CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2,
               PARTICIPANT_REMOVED: 4, ROOM_DELETED: 5, ROOM_CLOSED: 10 }
             export const RoomEvent = Object.fromEntries(
               ['TrackPublished','TrackSubscribed','TrackUnsubscribed','TrackMuted','TrackUnmuted',
-               'TrackSubscriptionFailed','Reconnecting','SignalReconnecting','Reconnected','Disconnected'].map(v => [v, v]))
+               'DataReceived','ParticipantDisconnected','TrackSubscriptionFailed','Reconnecting','SignalReconnecting','Reconnected','Disconnected'].map(v => [v, v]))
             export class Room {
               constructor() {
                 this.handlers = {}
-                this.remoteParticipants = new Map([['vehicle', globalThis.__videoHookHarness.participant]])
+                const participant = globalThis.__videoHookHarness.participant
+                this.remoteParticipants = new Map([[participant.identity, participant]])
                 globalThis.__videoHookHarness.rooms.push(this)
               }
               on(event, handler) { this.handlers[event] = handler }
@@ -1243,12 +1425,32 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     await new Promise(resolve => setImmediate(resolve))
     const room = harness.rooms[0]
     assert.equal(harness.states[3], true)
+    const state = mockFleet.createMockFleet(demoMap, 0, Date.now(), 0).entries[0].state
+    state.vehicle_id = 'car-test'
+    const body = new TextEncoder().encode(JSON.stringify({ type: 'vehicle.state', schema_version: 2, telemetry: state }))
+    const send = (sender = participant, kind = 0, topic = 'vehicle.state') => room.emit('DataReceived', body, sender, kind, topic)
+    send({ ...participant, identity: 'vehicle-other' })
+    send({ ...participant })
+    send(participant, 1)
+    send(participant, 0, 'vehicle.control.feedback.v2')
+    assert.equal(harness.states[8], undefined)
+    send()
+    const initialState = harness.states[8]
+    assert.equal(initialState.telemetry.chassis.message.throttle_percentage, 10)
+    send()
+    assert.equal(harness.states[8], initialState)
+    room.emit('ParticipantDisconnected', participant)
+    assert.equal(harness.states[8], undefined)
+    send()
+    assert.ok(harness.states[8])
     cameras.reportProgress('left', tracks.left)
     assert.equal(harness.states[2].left, tracks.left)
     room.emit('SignalReconnecting')
     assert.equal(harness.states[5], true)
     assert.equal(harness.states[3], true, 'signal-only interruption keeps media connected')
     room.emit('Reconnecting')
+    send()
+    assert.equal(harness.states[8], undefined, 'reconnecting must clear and ignore measurements')
     assert.equal(harness.states[3], false)
     assert.deepEqual(harness.states[2], {})
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
@@ -1264,6 +1466,8 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     room.emit('Reconnecting')
     harness.current = false
     room.emit('Reconnected')
+    send()
+    assert.equal(harness.states[8], undefined)
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     assert.deepEqual(harness.states[2], {}, 'stale Room events cannot restore frames')
     cleanup()
@@ -1274,8 +1478,47 @@ test('camera hook separates transport and fresh frames and ignores old Room even
   }
 })
 
+test('control and frame deadlines follow a custom build of timing.json', async () => {
+  const config = structuredClone(createRequire(import.meta.url)('../../teleop-gateway/internal/gateway/timing.json'))
+  config.control.ack_budget_ms = 850
+  config.camera.maxCaptureAgeMs = 700
+  config.camera.maxStallMs = 1100
+  const { outputFiles } = await esbuild.build({
+    stdin: {
+      contents: `export * from './control-timing'; export * from './bench-camera'; export * from './camera-feed'`,
+      resolveDir: new URL('../src/lib/', import.meta.url).pathname,
+    },
+    bundle: true, format: 'esm', write: false,
+    plugins: [{
+      name: 'test-timing',
+      setup(build) {
+        build.onLoad({ filter: /\/timing\.json$/ }, () => ({ contents: JSON.stringify(config), loader: 'json' }))
+      },
+    }],
+  })
+  const custom = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
+  assert.equal(custom.resolveControlTiming().ackBudgetMs, 850)
+  assert.equal(custom.resolveControlTiming({ ack_budget_ms: 600 }).ackBudgetMs, 600)
+  assert.equal(custom.adaptiveFrameStallMs(500, 5), 1100)
+  const clock = { started: 0, received: 0, elapsed_ms: 1000 }
+  assert.equal(custom.captureDeadline(clock, 302, 0), 0)
+  assert.ok(custom.captureDeadline(clock, 303, 0) > 0)
+})
+
 test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps server timing_policy', async () => {
   const { resolveControlTiming } = await loadBundle('control-timing')
+  assert.deepEqual(resolveControlTiming(), {
+    tickMs: 50,
+    ackBudgetMs: 1500,
+    feedbackTimeoutMs: 1500,
+    rtcReconnectGraceMs: 1200,
+    mediaPauseGraceMs: 5000,
+  })
+  assert.equal(CONTROL_TIMING.sendBudgetMs, 255)
+  assert.equal(CONTROL_TIMING.initialFeedbackTimeoutMs, 5000)
+  const legacy = resolveControlTiming({ ack_budget_ms: 600, feedback_timeout_ms: 1000 })
+  assert.equal(legacy.ackBudgetMs, 600)
+  assert.equal(legacy.feedbackTimeoutMs, 1000)
   assert.ok(CONTROL_TIMING.tickMs < 300)
   assert.ok(300 < CONTROL_TIMING.rtcReconnectGraceMs)
   assert.ok(CONTROL_TIMING.rtcReconnectGraceMs < 1500)
@@ -1366,6 +1609,27 @@ test('controller requires bound feedback, signs commands, and fences switching t
     assert.ok(f.calls.indexOf('disconnect') < f.calls.indexOf('release'))
     assert.ok(f.calls.indexOf('release') < f.calls.indexOf('handover'))
   } finally { await f.controller.release() }
+})
+
+test('offline release stays pending until the receiver finishes handover', async () => {
+  const f = controllerFixture()
+  let offline = false
+  const client = new ControlSessionClient('car-test', 'http://localhost', 'test-bearer', f.connection, () => {},
+    async (url, options) => {
+      if (offline) throw new TypeError('offline')
+      return f.request(url, options)
+    })
+  await client.acquire()
+  offline = true
+  client.fail('Control RTC reconnection timed out', 'authority_or_feedback_timeout')
+  await assert.rejects(client.release())
+  assert.equal(client.state, 'pending')
+  await assert.rejects(client.refreshHandover())
+  offline = false
+  assert.equal(await client.refreshHandover(), true)
+  assert.equal(client.state, 'closed')
+  assert.equal(f.calls.filter(call => call === 'connect').length, 1)
+  assert.equal(f.calls.includes('release'), false)
 })
 
 test('a browser left pending observes a later vehicle confirmation without issuing another release', async () => {
@@ -1637,6 +1901,123 @@ test('feedback cannot acknowledge a signature that was never dispatched', async 
   } finally { await f.controller.release() }
 })
 
+function latencyClock(t) {
+  let now = 1000
+  t.mock.method(performance, 'now', () => now)
+  t.mock.timers.enable({ apis: ['setInterval'] })
+  return ms => { now += ms }
+}
+
+test('the oldest unacknowledged command reaches its deadline at 1500 ms despite fresh feedback', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture()
+  const c = f.controller
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  await c.tick()
+  advance(1499)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.equal(c.state, 'ready')
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1499, overdue: false })
+  advance(1)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1500, overdue: true })
+  f.accept()
+  assert.equal(c.state, 'locked', 'an ACK at the deadline cannot revive a pending command')
+  assert.equal(c.diagnostics.at(-1).fault_code, 'ack_timeout')
+})
+
+test('the ongoing feedback deadline uses 1500 ms even with no pending commands', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture()
+  const c = f.controller
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  advance(1499)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1499, overdue: false })
+  advance(1)
+  assert.deepEqual(c.messageLatency(performance.now()), { ageMs: 1500, overdue: true })
+  await c.tick()
+  assert.equal(c.state, 'locked')
+  assert.equal(c.diagnostics.at(-1).fault_code, 'authority_or_feedback_timeout')
+  assert.ok(!f.calls.includes('publish'))
+})
+
+test('control latency only reads the active 1.1.4 clocks and repeated feedback cannot hide pending ACKs', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture(10000, 0, { ack_budget_ms: 500 })
+  const c = f.controller
+  const read = () => c.messageLatency(performance.now())
+  t.after(() => c.release())
+  assert.equal(read(), undefined)
+  await c.acquire()
+  advance(350)
+  assert.deepEqual(read(), { ageMs: 350, overdue: false }, 'first feedback has its own budget')
+  f.accept()
+  advance(40)
+  assert.deepEqual(read(), { ageMs: 40, overdue: false })
+  await c.tick()
+  advance(30)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.deepEqual(read(), { ageMs: 30, overdue: false }, 'oldest pending dispatch is still outstanding')
+  await c.tick()
+  advance(270)
+  f.accept({ ...f.feedback(), accepted_sequence: 0 })
+  assert.deepEqual(read(), { ageMs: 300, overdue: false }, '1.1.4 has no browser pause at 300 ms')
+  f.accept({ ...f.feedback(), accepted_sequence: 1 })
+  assert.deepEqual(read(), { ageMs: 270, overdue: false }, 'partial ACK leaves the second dispatch pending')
+  advance(229)
+  assert.deepEqual(read(), { ageMs: 499, overdue: false })
+  advance(1)
+  const before = c.diagnostics
+  assert.deepEqual(read(), { ageMs: 500, overdue: true })
+  assert.deepEqual(c.diagnostics, before)
+  assert.equal(c.state, 'ready', 'display reads do not run the watchdog')
+  await c.tick()
+  assert.equal(c.diagnostics.at(-1).fault_code, 'ack_timeout')
+  assert.equal(read(), undefined)
+})
+
+test('first feedback latency matches the strict 1.1.4 deadline and clears on release', async t => {
+  const advance = latencyClock(t)
+  const { controller } = controllerFixture()
+  await controller.acquire()
+  advance(CONTROL_TIMING.initialFeedbackTimeoutMs)
+  assert.deepEqual(controller.messageLatency(performance.now()), { ageMs: CONTROL_TIMING.initialFeedbackTimeoutMs, overdue: false })
+  await controller.tick()
+  assert.equal(controller.state, 'connecting')
+  advance(1)
+  assert.deepEqual(controller.messageLatency(performance.now()), { ageMs: CONTROL_TIMING.initialFeedbackTimeoutMs + 1, overdue: true })
+  await controller.tick()
+  assert.equal(controller.diagnostics.at(-1).fault_code, 'authority_or_feedback_timeout')
+  await controller.release()
+  assert.equal(controller.messageLatency(performance.now()), undefined)
+})
+
+test('control latency respects the feedback budget and reconnect grace without resetting either clock', async t => {
+  const advance = latencyClock(t)
+  const f = controllerFixture(10000, 0, { ack_budget_ms: 600, feedback_timeout_ms: 700, rtc_reconnect_grace_ms: 900 })
+  const c = f.controller
+  const read = () => c.messageLatency(performance.now())
+  t.after(() => c.release())
+  await c.acquire()
+  f.accept()
+  advance(699)
+  assert.deepEqual(read(), { ageMs: 699, overdue: false })
+  advance(1)
+  assert.deepEqual(read(), { ageMs: 700, overdue: true })
+  assert.equal(c.state, 'ready')
+  c.setRtcReconnecting(true)
+  advance(999) // Reconnect grace is clamped to the 1000 ms pause threshold.
+  assert.deepEqual(read(), { ageMs: 1699, overdue: false })
+  advance(1)
+  assert.deepEqual(read(), { ageMs: 1700, overdue: true })
+  await c.tick()
+  assert.equal(c.state, 'locked')
+  assert.match(c.error, /RTC reconnection timed out/)
+})
+
 test('repeated feedback cannot reset dispatch progress and a late ACK cannot revive it', async context => {
   let now = 1000
   context.mock.method(performance, 'now', () => now)
@@ -1839,7 +2220,8 @@ test('video pause selects the command from current session arbitration and prese
     expectPause('standby', standby)
     report('REMOTE', 'COMPLETE_AUTO_DRIVE')
     expectPause('remote_brake_20', hold)
-    now += 1599
+    // A longer feedback policy cannot extend an existing REMOTE confirmation.
+    now += 999
     report(undefined, 'COMPLETE_AUTO_DRIVE', 6)
     expectPause('remote_brake_20', { ...hold, steering: -6 })
     now++
@@ -1847,8 +2229,8 @@ test('video pause selects the command from current session arbitration and prese
     expectPause('standby', standby)
     for (const args of [
       [undefined, 'COMPLETE_MANUAL'], ['REMOTE', undefined], ['REMOTE', 'AUTO_STEER_ONLY'],
-      ['AUTO', 'COMPLETE_AUTO_DRIVE'], ['EMERGENCY', 'COMPLETE_AUTO_DRIVE'],
-      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1600], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1600],
+      ['AUTO', 'COMPLETE_AUTO_DRIVE'],
+      ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1000], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1000],
       ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 0, 'SAFETY_OVERRIDE_HARD_ESTOP'],
     ]) {
       report('REMOTE', 'COMPLETE_REMOTE_DRIVE')
@@ -1858,7 +2240,10 @@ test('video pause selects the command from current session arbitration and prese
       report(undefined, 'COMPLETE_AUTO_DRIVE')
       expectPause('standby', standby)
     }
+    report('EMERGENCY', 'COMPLETE_AUTO_DRIVE')
+    expectPause('standby', standby)
     report('REMOTE', 'COMPLETE_AUTO_DRIVE')
+    expectPause('standby', standby)
     c.setCommand(emergency)
     expectPause('emergency_stop', emergency)
     report('MANUAL', 'COMPLETE_MANUAL')
@@ -1972,10 +2357,22 @@ test('timely cumulative ACKs retire dispatched commands and record application r
   } finally { await f.controller.release() }
 })
 
-test('ACK during publication is recognized before the publish promise resolves', async () => {
+test('ACK during publication advances progress without hiding the in-flight send age', async t => {
+  const advance = latencyClock(t)
   const f = controllerFixture()
+  const sign = crypto.subtle.sign.bind(crypto.subtle)
+  t.mock.method(crypto.subtle, 'sign', async (...args) => {
+    advance(40)
+    return sign(...args)
+  })
   const publish = f.connection.publish
-  f.connection.publish = async body => { await publish(body); f.accept() }
+  let duringPublish
+  f.connection.publish = async body => {
+    await publish(body)
+    advance(10)
+    f.accept()
+    duringPublish = f.controller.messageLatency(performance.now())
+  }
   try {
     await f.controller.acquire()
     f.accept()
@@ -1983,6 +2380,8 @@ test('ACK during publication is recognized before the publish promise resolves',
     assert.equal(f.controller.state, 'ready')
     assert.equal(f.controller.feedback.accepted_sequence, 1)
     assert.equal(f.controller.diagnostics.at(-1).pending_commands, 0)
+    assert.deepEqual(duringPublish, { ageMs: 50, overdue: false })
+    assert.deepEqual(f.controller.messageLatency(performance.now()), { ageMs: 0, overdue: false }, 'no pending dispatch after the ACK')
   } finally { await f.controller.release() }
 })
 
@@ -3455,11 +3854,31 @@ test('generated-camera bench rejects corrupted, stale, wrong-camera and previous
   assert.equal(generatedFrameStamp(pixels, 2, 12345), undefined)
   const clock = {epoch: 12345, started: 0, received: 50, elapsed_ms: 3000}
   const deadline = captureDeadline(clock, 3200, 250)
-  assert.ok(deadline > 1190 && deadline < 1200)
-  for (const gap of [1574, 1850, 2610, 13329, 14653, 16120])
+  assert.ok(deadline > 2190 && deadline < 2200)
+  for (const gap of [1574, 1850])
+    assert.ok(captureDeadline(clock, 3200, 250 + gap) > 250 + gap)
+  for (const gap of [2610, 13329, 14653, 16120])
     assert.equal(captureDeadline(clock, 3200, 250 + gap), 0)
   assert.equal(captureDeadline(clock, 5000, 250), 0)
   assert.equal(captureDeadline(clock, 19000, 16000), 0)
+})
+
+test('camera latency and expiry use the same calibrated capture clock, including drift and clock expiry', async () => {
+  const { captureAgeMs, captureDeadline, MAX_CAPTURE_AGE_MS } = await loadBundle('bench-camera')
+  const clock = { epoch: 1, elapsed_ms: 10000, started: 100, received: 120 }
+  assert.equal(captureAgeMs(clock, 9900, 1100), 1103)
+  assert.equal(MAX_CAPTURE_AGE_MS, 2000)
+  assert.ok(captureDeadline(clock, 9004, 1100) > 1100, 'an age bound of 1999 ms is fresh')
+  assert.equal(captureAgeMs(clock, 9003, 1100), 2000)
+  assert.equal(captureDeadline(clock, 9003, 1100), 0, 'an age bound of 2000 ms is for display only')
+  const until = captureDeadline(clock, 9900, 1100)
+  assert.ok(captureAgeMs(clock, 9900, until - 0.1) < MAX_CAPTURE_AGE_MS)
+  assert.ok(captureAgeMs(clock, 9900, until + 0.1) >= MAX_CAPTURE_AGE_MS)
+  assert.equal(captureDeadline(clock, 9900, until + 0.1), 0)
+  assert.equal(captureAgeMs(clock, 24000, 15101), undefined, 'expired clock')
+  assert.equal(captureAgeMs(clock, 9900, 119), undefined, 'before clock reply')
+  assert.equal(captureAgeMs(clock, 20000, 1100), undefined, 'future capture')
+  assert.equal(captureAgeMs(clock, NaN, 1100), undefined)
 })
 
 test('H.264 capture stamp is camera and epoch bound, and a displayed frame expires', async () => {
@@ -3471,12 +3890,225 @@ test('H.264 capture stamp is camera and epoch bound, and a displayed frame expir
   assert.equal(decodeCaptureStamp(bytes, 2, 12346), undefined)
   assert.equal(decodeCaptureStamp(bytes.subarray(1), 2, 12345), undefined)
   const clock = { epoch: 12345, elapsed_ms: 3200, started: 100, received: 110 }
-  for (const age of [180, 200]) {
+  for (const age of [180, 200, 1500, 1996]) {
     const now = clock.started + age
     const expiry = captureDeadline(clock, stamp, now)
-    assert.ok(expiry > now && expiry < now + 1000 - age)
+    assert.ok(expiry > now && expiry < now + 2000 - age)
     assert.equal(captureDeadline(clock, stamp, Math.ceil(expiry)), 0)
   }
   bytes[6] ^= 1
   assert.equal(decodeCaptureStamp(bytes, 2, 12345), undefined)
+})
+
+test('signed Guardian reset is one-shot, capability gated and requires a new aligned takeover', async context => {
+  const f = controllerFixture()
+  const c = f.controller
+  let wall = Date.now()
+  context.mock.method(Date, 'now', () => wall)
+  const report = (speed, error = 'REMOTE_EMERGENCY_STOP', age = 0) => {
+    const cleared = error === 'ERROR_NONE'
+    const sample = message => ({ message, source_timestamp_ms: wall - age, age_ms: age })
+    c.updateArbitration(sample({ state: cleared ? 'MANUAL' : 'EMERGENCY', error_code: error,
+      safety_override: cleared ? 'SAFETY_OVERRIDE_NONE' : 'SAFETY_OVERRIDE_HARD_ESTOP',
+      reason: cleared ? 'guardian_reset_to_standby' : 'remote_hard_estop' }),
+    sample({ speed_mps: speed, steering_percentage: 16, driving_mode: cleared ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE' }), wall)
+  }
+  const reset = { ...controlProtocol.neutralCommand, guardian_reset: true }
+  try {
+    await c.acquire()
+    f.accept()
+    report(0)
+    assert.throws(() => c.setCommand(reset))
+    const feedback = () => f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    feedback()
+    c.setCommand({ ...controlProtocol.neutralCommand, brake: 100 })
+    report(0.11)
+    assert.throws(() => c.setCommand(reset))
+    report(0, 'SYSTEM_STATUS_FAULT')
+    assert.throws(() => c.setCommand(reset))
+    report(0, 'REMOTE_CMD_TIMEOUT', 2000)
+    assert.throws(() => c.setCommand(reset))
+    report(-0.1)
+    c.setCommand(reset)
+    await c.tick()
+    feedback()
+    await c.tick()
+    assert.deepEqual(f.publishedCommands, [reset, controlProtocol.neutralCommand])
+    assert.equal(c.canTakeover, false)
+    const resetTime = wall
+    wall += 50
+    const manual = { message: { state: 'MANUAL', error_code: 'ERROR_NONE',
+      safety_override: 'SAFETY_OVERRIDE_NONE', reason: 'guardian_reset_to_standby' },
+      source_timestamp_ms: wall, age_ms: 0 }
+    const chassis = { message: { driving_mode: 'COMPLETE_AUTO_DRIVE', speed_mps: 0, steering_percentage: 16 },
+      source_timestamp_ms: wall, age_ms: 0 }
+    c.updateArbitration(manual, chassis, wall)
+    assert.match(c.resetStatus, /COMPLETE_AUTO_DRIVE/)
+    assert.equal(c.resetConfirmed, false)
+    chassis.message.driving_mode = 'COMPLETE_MANUAL'
+    c.updateArbitration(manual, { ...chassis, source_timestamp_ms: resetTime, age_ms: 50 }, wall)
+    assert.equal(c.resetConfirmed, false)
+    report(0.2, 'ERROR_NONE')
+    assert.equal(c.resetConfirmed, false)
+    report(0, 'ERROR_NONE')
+    assert.equal(c.resetConfirmed, true)
+    assert.equal(c.handheldReady, false)
+    assert.throws(() => c.setCommand({ ...controlProtocol.neutralCommand, brake: 20 }))
+    c.setCommand({ ...controlProtocol.neutralCommand, steering: -16, brake: 20 })
+    await c.tick()
+    assert.equal(f.publishedCommands.at(-1).steering, -16)
+    assert.equal(c.handheldReady, false)
+    const drive = { ...controlProtocol.neutralCommand, throttle: 10, direction: 1 }
+    assert.throws(() => c.setCommand(drive))
+    const remote = () => {
+      const sample = message => ({ message, source_timestamp_ms: wall, age_ms: 0 })
+      c.updateArbitration(sample({ state: 'REMOTE', error_code: 'ERROR_NONE', safety_override: 'SAFETY_OVERRIDE_NONE' }),
+        sample({ driving_mode: 'COMPLETE_AUTO_DRIVE', steering_percentage: 16, speed_mps: 0 }), wall)
+    }
+    remote()
+    assert.equal(c.handheldReady, false)
+    wall += 50
+    remote()
+    assert.equal(c.handheldReady, true)
+    c.setCommand(drive)
+  } finally { await c.release() }
+})
+
+test('a previous lease stop may clear only with acknowledged, fresh stationary manual standby', async () => {
+  const f = controllerFixture()
+  const c = f.controller
+  const report = (speed = 0, mode = 'COMPLETE_MANUAL', error = 'ERROR_NONE', age = 0) => {
+    const wall = Date.now()
+    const sample = message => ({ message, source_timestamp_ms: wall - age, age_ms: age })
+    c.updateArbitration(sample({ state: 'MANUAL', error_code: error, safety_override: 'SAFETY_OVERRIDE_NONE' }),
+      sample({ speed_mps: speed, steering_percentage: 0, driving_mode: mode }), wall)
+  }
+  try {
+    await c.acquire()
+    f.accept()
+    report()
+    assert.equal(c.cleanStandby, false)
+    await c.tick()
+    f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    report(0, 'COMPLETE_MANUAL', 'ERROR_NONE', 2000)
+    assert.equal(c.cleanStandby, false)
+    report(0.11)
+    assert.equal(c.cleanStandby, false)
+    report(0, 'COMPLETE_AUTO_DRIVE')
+    assert.equal(c.cleanStandby, false)
+    report(0, 'COMPLETE_MANUAL', 'SYSTEM_STATUS_FAULT')
+    assert.equal(c.cleanStandby, false)
+    report()
+    assert.equal(c.cleanStandby, true)
+    assert.equal(c.takeoverBlocker, '')
+    c.setCommand({ ...controlProtocol.neutralCommand, brake: 100 })
+    report()
+    assert.equal(c.cleanStandby, false)
+    assert.equal(c.canTakeover, false)
+  } finally { await c.release() }
+})
+
+test('Chrome A1/X3 layout replays RB, A, X and RB through the signed controller', async context => {
+  const saved = new Map()
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k), removeItem: k => saved.delete(k),
+  } })
+  context.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else delete globalThis.localStorage
+  })
+  const pad = {
+    index: 0, id: 'test-controller', mapping: 'standard', connected: true,
+    axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+  }
+  assert.equal(controlInput.rememberGamepadLayout(pad, 'A1-X3'), true)
+  assert.equal(controlInput.gamepadLayout({ ...pad, id: 'other' }, layouts).mapping.resetButton, 2)
+  const f = controllerFixture()
+  const c = f.controller
+  let wall = Date.now()
+  context.mock.method(Date, 'now', () => wall)
+  const report = (state, reason) => {
+    wall += 50
+    const sample = message => ({ message, source_timestamp_ms: wall, age_ms: 0 })
+    c.updateArbitration(sample({ state, reason,
+      error_code: state === 'EMERGENCY' ? 'REMOTE_EMERGENCY_STOP' : 'ERROR_NONE',
+      safety_override: state === 'EMERGENCY' ? 'SAFETY_OVERRIDE_HARD_ESTOP' : 'SAFETY_OVERRIDE_NONE' }),
+    sample({ speed_mps: 0, steering_percentage: 12,
+      driving_mode: state === 'MANUAL' ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE' }), wall)
+  }
+  const input = new controlInput.ControlInput({
+    requireEmergencyConfirmation: true, send: async intent => c.setCommand(controlInput.toV2ControlCommand(intent)),
+    onChange: () => {}, onError: error => { throw error },
+  })
+  let view
+  const monitor = new controlInput.GamepadInput(input, value => { view = value }, () => 0, () => true, {
+    standardMapping: v2GamepadMapping, mappingForPad: device => controlInput.gamepadLayout(device, layouts).mapping,
+    canDrive: () => c.handheldReady, takeoverBlocker: () => c.takeoverBlocker,
+    takeover: () => c.setCommand(c.takeoverHold), resetBlocker: () => c.resetBlocker,
+    resetGuardian: () => c.setCommand({ ...controlProtocol.neutralCommand, guardian_reset: true }),
+  })
+  const poll = () => monitor.poll([pad], true)
+  const tap = i => {
+    pad.buttons[i] = { pressed: true, value: 1 }; poll(); poll()
+    pad.buttons[i] = { pressed: false, value: 0 }; poll()
+  }
+  const publish = async () => {
+    await c.tick()
+    f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    return f.publishedCommands.at(-1)
+  }
+  try {
+    poll()
+    assert.equal(view.confirmed, false)
+    monitor.confirmMapping(true)
+    await c.acquire()
+    f.accept()
+    await publish()
+    input.setAvailable(true)
+    report('MANUAL')
+    poll(); tap(5)
+    assert.deepEqual(await publish(), c.takeoverHold)
+    report('REMOTE')
+    poll(); tap(1)
+    assert.equal((await publish()).brake, 100)
+    report('EMERGENCY')
+    tap(2)
+    assert.equal((await publish()).brake, 100)
+    tap(3)
+    assert.equal((await publish()).guardian_reset, true)
+    assert.deepEqual(await publish(), controlProtocol.neutralCommand)
+    report('MANUAL', 'guardian_reset_to_standby')
+    assert.equal(c.resetConfirmed, true)
+    input.confirmEmergencyRecovery()
+    poll(); tap(5)
+    assert.deepEqual(await publish(), c.takeoverHold)
+    report('REMOTE')
+    assert.equal(c.handheldReady, true)
+    const fallback = controlInput.gamepadLayout(pad, [layouts[0]])
+    assert.deepEqual(fallback.mapping, layouts[0].mapping)
+    assert.notEqual(fallback.mapping, layouts[0].mapping)
+    controlInput.rememberGamepadLayout(pad, layouts[0].id)
+    assert.equal(controlInput.gamepadLayout(pad, layouts).mapping.resetButton, 2)
+  } finally { input.setAvailable(false); await c.release() }
+})
+
+
+test('runtime layouts inherit axes and reject invalid or conflicting bindings', () => {
+  const parse = controlInput.parseGamepadLayouts
+  const config = structuredClone(layoutConfig)
+  config.default.mapping.axisX = 2
+  config.profiles.push({ id: 'alternate', label: 'Alternate', mapping: { takeoverButton: 4 } })
+  const alternate = parse(config).at(-1).mapping
+  assert.equal(alternate.axisX, 2)
+  assert.equal(alternate.takeoverButton, 4)
+  assert.equal(alternate.autoEnterButton, -1)
+  for (const invalid of [{ resetButton: 1 }, { emergencyButton: -1 }, { takeoverButton: 1.5 },
+    { invertY: 'false' }, { axisY: 2 }, { autoEnterButton: 0 }, { resetButon: 3 }]) {
+    config.profiles.at(-1).mapping = invalid
+    assert.throws(() => parse(config))
+  }
+  config.profiles.at(-1).mapping = {}
+  config.profiles.at(-1).id = config.default.id
+  assert.throws(() => parse(config))
 })

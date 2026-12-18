@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CONTROL_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
+import { CONTROL_TIMING, TELEMETRY_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
 import { controlSafetyDecision } from './control-safety'
 import { organizationHeaders, requestOrganization } from './organization-context'
 import {
@@ -50,7 +50,7 @@ export interface ControlConnection {
 // rather than coupling safety deadlines to packet cadence or sequence count.
 const MAX_PENDING_COMMANDS = 64
 const MAX_TRACE_EVENTS = 128
-const CHASSIS_GEAR_MAX_AGE_MS = 500
+const CHASSIS_GEAR_MAX_AGE_MS = TELEMETRY_TIMING.liveSampleMs
 const chassisGears = new Map<string, Gear | 'P'>([
   ['GEAR_DRIVE', 'D'], ['GEAR_REVERSE', 'R'], ['GEAR_NEUTRAL', 'N'], ['GEAR_PARKING', 'P'],
 ])
@@ -296,7 +296,7 @@ export class ControlSessionClient {
               !error.retryable || error.status === 0 || attempt >= 2) {
             throw error
           }
-          await new Promise<void>(resolve => setTimeout(resolve, 500 * 2 ** attempt))
+          await new Promise<void>(resolve => setTimeout(resolve, CONTROL_TIMING.retryBaseMs * 2 ** attempt))
           if (!this.canContinue()) return
         }
       }
@@ -431,15 +431,113 @@ export class ControlSessionClient {
 
   private videoHoldRevision = -1
 
-  updateArbitration(status: TimedSample<{ state?: string; safety_override?: string }> | undefined,
-      chassis: TimedSample<{ driving_mode?: string; steering_percentage?: number }> | undefined,
+  private arbitrationUntil = 0
+  private guardianState?: string
+  private guardianError?: string
+  private chassisMode?: string
+  private manualStandby = false
+  private speedMps?: number
+  private resetSentAt = 0
+  private resetSequence = 0
+  private recovery: 'normal' | 'emergency' | 'standby' | 'taking_over' = 'normal'
+  private takeoverAt = 0
+  private latestGuardianTime = 0
+
+  private get freshArbitration() {
+    const now = performance.now()
+    return this.state === 'ready' && this.mediaReady && this.neutralAcknowledged &&
+      !this.rtcReconnecting && !this.closing && now < this.leaseDeadline &&
+      now < this.arbitrationUntil && !this.feedbackExpired(now)
+  }
+
+  get resetBlocker(): string {
+    if (this.feedback?.status !== 'APPLIED' || this.feedback.reason !== 'cyber_published_reset_v1') return '车端未声明支持解除紧急状态'
+    if (!this.freshArbitration) return '等待新鲜的底盘与 Guardian 反馈'
+    if (this.resetSentAt && Date.now() + this.clockOffsetMs - this.resetSentAt < 2000) return '等待 Guardian 确认'
+    if (this.guardianState !== 'EMERGENCY') return '当前无紧急状态'
+    if (!['REMOTE_EMERGENCY_STOP', 'REMOTE_CMD_TIMEOUT'].includes(this.guardianError ?? '')) return `该故障无法远程解除（${this.guardianError || '故障码未知'}）`
+    if (typeof this.speedMps !== 'number' || !Number.isFinite(this.speedMps) || Math.abs(this.speedMps) > 0.1) return '请停车并等待车速确认'
+    return ''
+  }
+
+  get resetStatus(): string {
+    if (this.recovery === 'taking_over') return '等待 Guardian 确认 REMOTE'
+    if (this.resetConfirmed) return 'Guardian 已确认解除，请按 RB 接管'
+    if (!this.resetSentAt) return ''
+    if (!this.freshArbitration) return '等待新的底盘与 Guardian 反馈'
+    if ((this.feedback?.accepted_sequence ?? 0) < this.resetSequence) return '等待车端反馈解除请求序号'
+    if (this.guardianState === 'MANUAL') {
+      return this.chassisMode === 'COMPLETE_MANUAL' ? '等待 Guardian 安全待命确认'
+        : `等待底盘进入 COMPLETE_MANUAL（当前 ${this.chassisMode || '未知'}）`
+    }
+    if (Date.now() + this.clockOffsetMs - this.resetSentAt < 2000) return '等待 Guardian 确认'
+    return `未确认解除，${this.resetBlocker || '请松开后重新按 X'}`
+  }
+
+  get takeoverHold() { return steeringAlignedHold(this.steeringPct) }
+
+  get takeoverBlocker(): string {
+    if (this.remoteControlActive) return '车端已接管 REMOTE'
+    if (!this.freshArbitration) return '等待有效的底盘与 Guardian 反馈'
+    if (this.isEmergencyStop || this.recovery === 'emergency') return '等待解除紧急状态'
+    if (!Number.isFinite(this.steeringPct)) return '等待底盘转向反馈'
+    if (!Number.isFinite(this.speedMps)) return '等待底盘车速反馈'
+    if (this.guardianState !== 'AUTO' && this.guardianState !== 'MANUAL') return '等待 Guardian 进入 AUTO 或 MANUAL'
+    if (this.guardianError !== 'ERROR_NONE') return `Guardian：${this.guardianError || '等待故障状态反馈'}`
+    return ''
+  }
+
+  get canTakeover() { return !this.takeoverBlocker }
+
+  get cleanStandby() {
+    return this.manualStandby && this.freshArbitration && this.recovery === 'normal' &&
+      !this.isEmergencyStop && (this.feedback?.accepted_sequence ?? 0) > 0
+  }
+
+  get resetConfirmed() { return this.recovery === 'standby' }
+
+  updateArbitration(status: TimedSample<{ state?: string; safety_override?: string; error_code?: string; reason?: string }> | undefined,
+      chassis: TimedSample<{ driving_mode?: string; steering_percentage?: number; speed_mps?: number }> | undefined,
       publishedAt?: number, sourcesOmitted = false): void {
+    const guardianTime = status?.source_timestamp_ms
+    if (typeof guardianTime === 'number' && Number.isFinite(guardianTime) &&
+        this.sampleAge(status, publishedAt) < CONTROL_TIMING.arbitrationMaxAgeMs) {
+      if (guardianTime < this.latestGuardianTime) return
+      this.latestGuardianTime = guardianTime
+    }
     this.steeringPct = chassis?.message?.steering_percentage
     const mode = chassis?.message?.driving_mode
+    this.chassisMode = mode
     // teleop-V1 uses the same drive-by-wire mode for Guardian AUTO and REMOTE.
     const dbwActive = mode === 'COMPLETE_AUTO_DRIVE' || mode === 'COMPLETE_REMOTE_DRIVE'
     const chassisAge = this.sampleAge(chassis, publishedAt)
-    const limit = this.timing.feedbackTimeoutMs
+    const limit = Math.min(this.timing.feedbackTimeoutMs, CONTROL_TIMING.arbitrationMaxAgeMs)
+    this.manualStandby = status?.message?.state === 'MANUAL' && mode === 'COMPLETE_MANUAL' &&
+      status.message.error_code === 'ERROR_NONE' && status.message.safety_override === 'SAFETY_OVERRIDE_NONE' &&
+      typeof chassis?.message?.speed_mps === 'number' && Math.abs(chassis.message.speed_mps) <= 0.1
+    if (sourcesOmitted && !status) {
+      // Compact telemetry may revoke eligibility, but cannot extend it.
+      this.arbitrationUntil = Math.min(this.arbitrationUntil, performance.now() + limit - chassisAge)
+      this.speedMps = chassis?.message?.speed_mps
+    } else {
+      this.arbitrationUntil = performance.now() + limit - Math.max(chassisAge, this.sampleAge(status, publishedAt))
+      this.guardianState = status?.message?.state
+      this.guardianError = status?.message?.error_code
+      this.speedMps = chassis?.message?.speed_mps
+      if (this.freshArbitration && this.guardianState === 'EMERGENCY') {
+        if (!this.isEmergencyStop && !this.command.guardian_reset) this.setCommand(neutralCommand)
+        this.recovery = 'emergency'
+      }
+      if (this.freshArbitration && this.resetSentAt && this.resetSequence &&
+          (this.feedback?.accepted_sequence ?? 0) >= this.resetSequence &&
+          (status?.source_timestamp_ms ?? 0) > this.resetSentAt &&
+          (chassis?.source_timestamp_ms ?? 0) > this.resetSentAt &&
+          this.manualStandby && status?.message?.reason === 'guardian_reset_to_standby') {
+        this.recovery = 'standby'
+        this.resetSentAt = 0
+        this.requestedGear = undefined
+      }
+    }
     if (!dbwActive || chassisAge >= limit) {
       this.remoteExpiresAt = 0
       return
@@ -451,6 +549,11 @@ export class ControlSessionClient {
       return
     }
     const age = Math.max(chassisAge, this.sampleAge(status, publishedAt))
+    if (this.recovery === 'taking_over') {
+      if ((guardianTime ?? 0) <= this.takeoverAt || age >= limit ||
+          status.message.error_code !== 'ERROR_NONE' || override !== 'SAFETY_OVERRIDE_NONE') return
+      this.recovery = 'normal'
+    }
     this.remoteExpiresAt = performance.now() + limit - age
   }
 
@@ -459,13 +562,13 @@ export class ControlSessionClient {
   }
 
   get handheldReady(): boolean {
-    return this.state === 'ready' && this.mediaReady && this.neutralAcknowledged && this.remoteControlActive &&
+    return this.recovery === 'normal' && this.state === 'ready' && this.mediaReady && this.neutralAcknowledged && this.remoteControlActive &&
       !this.rtcReconnecting && !this.closing && !this.isEmergencyStop
   }
 
   selectVideoPauseCommand() {
     if (this.isEmergencyStop) return { outcome: 'emergency_stop', command: { ...this.command } } as const
-    if (this.neutralAcknowledged && this.remoteControlActive) {
+    if (this.recovery === 'normal' && this.neutralAcknowledged && this.remoteControlActive) {
       const command = steeringAlignedHold(this.steeringPct)
       this.setCommand(command)
       this.videoHoldRevision = this.intentRevision
@@ -479,13 +582,26 @@ export class ControlSessionClient {
     if (this.state !== 'ready' || !this.mediaReady) throw new Error('Vehicle control is not ready')
     this.videoHoldRevision = -1
     const next = controlCommandSchema.parse(command)
+    if (next.guardian_reset && this.resetBlocker) throw new Error(this.resetBlocker)
+    if (next.guardian_reset || (next.brake === 100 && !next.service_brake)) {
+      this.recovery = 'emergency'
+      this.resetSentAt = 0
+    } else if (this.recovery !== 'normal' &&
+        (next.throttle || next.direction || next.gear_request || next.steering || next.brake)) {
+      if (!this.canTakeover || next.brake !== 20 || next.service_brake || next.gear_request ||
+          next.direction || next.throttle || next.steering !== this.takeoverHold.steering)
+        throw new Error('等待 Guardian 解除确认与制动接管')
+      this.recovery = 'taking_over'
+      this.takeoverAt = Date.now() + this.clockOffsetMs
+    }
     if ((next.gear_request || next.service_brake) && !this.supportsGearControl) throw new Error('车端未开放手柄挡位与行车制动')
     const neutral = !next.gear_request && !next.service_brake && next.steering === 0 && next.throttle === 0 && next.direction === 0
     if (!this.neutralAcknowledged && !(neutral && (next.brake === 0 || next.brake === 100))) {
       throw new Error('Waiting for signed standby acknowledgement')
     }
     if (next.gear_request) this.requestedGear = next.gear_request
-    if (next.gear_request === this.command.gear_request && next.service_brake === this.command.service_brake &&
+    if (next.guardian_reset === this.command.guardian_reset && next.gear_request === this.command.gear_request &&
+        next.service_brake === this.command.service_brake &&
         next.steering === this.command.steering && next.throttle === this.command.throttle &&
         next.brake === this.command.brake && next.direction === this.command.direction) return
     this.command = next
@@ -533,6 +649,26 @@ export class ControlSessionClient {
     }
   }
 
+  private feedbackExpired(now: number): boolean {
+    return this.feedback
+      ? now - this.lastFeedback >= this.timing.feedbackTimeoutMs
+      : now - this.connectedAt > CONTROL_TIMING.initialFeedbackTimeoutMs
+  }
+
+  // Read the session clocks without running the watchdog or advancing ACKs.
+  messageLatency(now: number) {
+    if (this.state !== 'ready' && !(this.state === 'connecting' && this.timer !== undefined)) return
+    const feedbackAge = now - (this.feedback ? this.lastFeedback : this.connectedAt)
+    const sendAge = this.sending ? now - this.sendStarted : 0
+    const oldest = this.pendingCommands[0]
+    const ackAge = oldest ? now - oldest.dispatchedAt : 0
+    return {
+      ageMs: Math.max(feedbackAge, sendAge, ackAge),
+      overdue: this.rtcReconnecting ? now >= this.rtcReconnectDeadline
+        : this.feedbackExpired(now) || sendAge >= CONTROL_TIMING.sendBudgetMs || ackAge >= this.timing.ackBudgetMs,
+    }
+  }
+
   private checkDeadlines(now: number): boolean {
     if (now >= this.leaseDeadline) {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')
@@ -545,9 +681,7 @@ export class ControlSessionClient {
       }
       return true
     }
-    if (this.feedback
-      ? now - this.lastFeedback > this.timing.feedbackTimeoutMs
-      : now - this.connectedAt > CONTROL_TIMING.initialFeedbackTimeoutMs) {
+    if (this.feedbackExpired(now)) {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')
       return false
     }
@@ -609,7 +743,16 @@ export class ControlSessionClient {
       const dispatchedAt = performance.now()
       // Register before calling publish: feedback may arrive before its promise
       // settles. Sequence numbers consumed by discarded signatures stay unique.
-      if (signedCommand.gear_request) {
+      if (signedCommand.guardian_reset && (this.resetBlocker || (this.verifyVideo && !this.verifyVideo()))) {
+        this.command = { ...neutralCommand }
+        this.intentRevision++
+        return
+      }
+      if (signedCommand.guardian_reset) {
+        this.resetSentAt = Date.now() + this.clockOffsetMs
+        this.resetSequence = sequence
+      }
+      if (signedCommand.gear_request || signedCommand.guardian_reset) {
         this.command = { ...neutralCommand }
         this.intentRevision++
       }
@@ -682,7 +825,7 @@ export class ControlSessionClient {
         return
       }
       if (error instanceof ControlAPIError && error.retryable) {
-        const delay = Math.min(500 * 2 ** attempt, 2_000)
+        const delay = Math.min(CONTROL_TIMING.retryBaseMs * 2 ** attempt, CONTROL_TIMING.retryMaxMs)
         if (performance.now() + delay + CONTROL_TIMING.apiTimeoutMs < this.leaseDeadline) {
           this.renewTimer = setTimeout(() => {
             this.renewTimer = undefined

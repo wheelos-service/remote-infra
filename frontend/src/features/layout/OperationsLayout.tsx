@@ -1,142 +1,127 @@
-import React from 'react'
-import { AlertTriangle, Camera, Car, ClipboardList, Map, Wifi } from 'lucide-react'
-import { useMockFleet } from '../../app/MockFleetProvider'
+import { useEffect, useState, type PropsWithChildren, type ReactNode } from 'react'
+import * as Dialog from '@radix-ui/react-dialog'
+import * as DropdownMenu from '@radix-ui/react-dropdown-menu'
+import { Activity, Bell, Building2, ChevronDown, CircleUserRound, ClipboardList, LayoutDashboard, LogIn, Menu, MonitorPlay, PanelLeftClose, PanelLeftOpen, Truck, X } from 'lucide-react'
+import { useIsMobile } from '../../hooks/use-mobile'
+import { MockFleetControls, useMockFleet } from '../../app/MockFleetProvider'
+import { DebugSection, DebugView } from './DebugView'
 
-export type MainSection = 'fleet' | 'monitor' | 'drive' | 'alerts' | 'tasks'
+const sections = [
+  ['fleet', '车队总览', LayoutDashboard],
+  ['monitor', '车辆监控', MonitorPlay],
+  ['drive', '远程驾驶', Truck],
+  ['alerts', '告警中心', Bell],
+  ['tasks', '任务管理', ClipboardList],
+] as const
 
-export function OperationsShell({ activeSection, onChangeSection, topBar, children }: React.PropsWithChildren<{
-  activeSection: MainSection; onChangeSection: (section: MainSection) => void; topBar: React.ReactNode
+export type MainSection = typeof sections[number][0]
+
+export function Brand() {
+  return <span className="brand">
+    <svg viewBox="0 0 40 28" width="36" height="26" fill="currentColor" aria-hidden="true">
+      <path d="M0 3h7l5 14L18 3h6L13.5 26H8zM18 19l3.8-8.5L25 17l6-14h7l-10.5 23H22z" />
+    </svg>
+    <span>WheelOS</span>
+  </span>
+}
+
+const sidebarKey = 'wheelos.sidebar.collapsed'
+
+export function OperationsShell({ activeSection, onChangeSection, topBar, children, adminHref, busy = false }: PropsWithChildren<{
+  activeSection: MainSection | 'admin'; onChangeSection: (section: MainSection) => void
+  topBar: ReactNode; adminHref?: string; busy?: boolean
 }>) {
-  return <div className="min-h-screen bg-slate-950 text-slate-50 flex">
-    <SideNav activeSection={activeSection} onChangeSection={onChangeSection} />
-    <div className="min-w-0 flex-1 flex flex-col overflow-hidden">
+  const mobile = useIsMobile()
+  const narrow = useIsMobile(1200)
+  const [drawer, setDrawer] = useState(false)
+  const [preference, setPreference] = useState<boolean | undefined>(() => {
+    try {
+      const saved = window.localStorage.getItem(sidebarKey)
+      if (saved !== null) return saved === 'true'
+    } catch { /* Storage is optional. */ }
+  })
+  const collapsed = preference ?? narrow
+  const toggle = collapsed ? '展开侧栏' : '收起侧栏'
+  useEffect(() => {
+    if (!mobile || busy) setDrawer(false)
+  }, [mobile, busy])
+  const navigation = <nav id="main-navigation" className="main-navigation" aria-label="主导航">
+    {sections.map(([id, label, Icon]) => <button key={id} type="button" disabled={busy} title={label} aria-label={label}
+      aria-current={activeSection === id ? 'page' : undefined} onClick={() => {
+        setDrawer(false)
+        onChangeSection(id)
+      }}>
+      <Icon size={19} aria-hidden="true" /><span>{label}</span>
+    </button>)}
+    {adminHref && <>
+      <hr />
+      <a href={adminHref} title={adminHref === '#/admin' ? '组织管理' : '退出预览并登录组织管理'} aria-label="组织管理"
+        aria-current={activeSection === 'admin' ? 'page' : undefined} aria-disabled={busy} onClick={event => {
+          if (busy) event.preventDefault()
+          else setDrawer(false)
+        }}><Building2 size={19} aria-hidden="true" /><span>组织管理</span></a>
+    </>}
+  </nav>
+
+  return <div className={activeSection === 'admin' ? 'console-shell admin-shell' : 'console-shell'} data-collapsed={collapsed}>
+    <a href="#workspace" className="skip-link" onClick={event => {
+      event.preventDefault()
+      document.getElementById('workspace')?.focus()
+    }}>跳至主要内容</a>
+    <DebugView navigation={mobile ? null : navigation} header={<>
+      <div className="brand-group">
+        {mobile ? <Dialog.Root open={drawer && !busy} onOpenChange={setDrawer}>
+          <Dialog.Trigger className="sidebar-toggle" aria-label="打开导航" disabled={busy}><Menu size={21} aria-hidden="true" /></Dialog.Trigger>
+          <Dialog.Portal>
+            <Dialog.Overlay className="drawer-backdrop" />
+            <Dialog.Content className="navigation-drawer" aria-describedby={undefined}>
+              <header>
+                <Dialog.Title><Brand /></Dialog.Title>
+                <Dialog.Close className="icon-button" aria-label="关闭导航"><X size={20} aria-hidden="true" /></Dialog.Close>
+              </header>
+              {navigation}
+            </Dialog.Content>
+          </Dialog.Portal>
+        </Dialog.Root> : <button type="button" className="sidebar-toggle" title={toggle} aria-label={toggle}
+          aria-controls="main-navigation" aria-expanded={!collapsed} onClick={() => {
+            setPreference(!collapsed)
+            try { localStorage.setItem(sidebarKey, String(!collapsed)) } catch { /* Keep the in-memory preference. */ }
+          }}>
+          {collapsed ? <PanelLeftOpen size={20} aria-hidden="true" /> : <PanelLeftClose size={20} aria-hidden="true" />}
+        </button>}
+        <Brand />
+      </div>
       {topBar}
-      <main className="flex-1 p-4 xl:p-6 overflow-hidden">{children}</main>
-    </div>
+    </>}>{children}</DebugView>
   </div>
 }
 
-/**
- * Props for the side navigation component.
- */
-interface SideNavProps {
-  /** Currently active main section. */
-  activeSection: MainSection
-  /** Callback when user chooses a new section. */
-  onChangeSection: (section: MainSection) => void
-}
-
-/**
- * Left vertical side navigation for main sections.
- */
-export const SideNav: React.FC<SideNavProps> = ({ activeSection, onChangeSection }) => {
-  /**
-   * Helper to compute item styles according to active state.
-   */
-  const itemClass = (active: boolean) =>
-    [
-      'flex items-center gap-2 px-4 py-2 rounded-lg cursor-pointer text-sm',
-      active ? 'bg-slate-800 text-sky-200' : 'text-slate-300 hover:bg-slate-900',
-    ].join(' ')
-
-  return (
-    <aside className="w-60 bg-slate-950 border-r border-slate-800 flex flex-col">
-      <div className="h-14 px-4 flex items-center border-b border-slate-800">
-        <div className="flex items-center gap-2">
-          <div className="w-7 h-7 rounded-lg bg-sky-500 flex items-center justify-center font-bold text-slate-950 text-xs">
-            W
-          </div>
-          <div className="flex flex-col">
-            <span className="font-semibold text-sm tracking-wide">WHEELOS</span>
-            <span className="text-[11px] text-slate-400">远程驾驶平台</span>
-          </div>
-        </div>
-      </div>
-      <nav className="flex-1 px-3 py-4 space-y-3 text-sm">
-        <div className="space-y-1">
-          <div className="px-2 text-[11px] tracking-wide text-slate-500/80">运营监控</div>
-          <div
-            className={itemClass(activeSection === 'fleet')}
-            onClick={() => onChangeSection('fleet')}
-          >
-            <Map className="w-4 h-4" />
-            <span>车队总览</span>
-          </div>
-          <div
-            className={itemClass(activeSection === 'monitor')}
-            onClick={() => onChangeSection('monitor')}
-          >
-            <Camera className="w-4 h-4" />
-            <span>车辆监控</span>
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <div className="px-2 text-[11px] tracking-wide text-slate-500/80">远程控制</div>
-          <div
-            className={itemClass(activeSection === 'drive')}
-            onClick={() => onChangeSection('drive')}
-          >
-            <Car className="w-4 h-4" />
-            <span>远程驾驶</span>
-          </div>
-        </div>
-
-        <div className="space-y-1 pt-3 border-t border-slate-800">
-          <div className="px-2 text-[11px] tracking-wide text-slate-500/80">异常处置</div>
-          <div
-            className={itemClass(activeSection === 'alerts')}
-            onClick={() => onChangeSection('alerts')}
-          >
-            <AlertTriangle className="w-4 h-4 text-amber-400" />
-            <span>告警中心</span>
-          </div>
-        </div>
-
-        <div className="space-y-1">
-          <div className="px-2 text-[11px] tracking-wide text-slate-500/80">任务调度</div>
-          <div className={itemClass(activeSection === 'tasks')} onClick={() => onChangeSection('tasks')}>
-            <ClipboardList className="w-4 h-4" />
-            <span>任务管理</span>
-          </div>
-        </div>
-      </nav>
-    </aside>
-  )
-}
-
-/**
- * Top bar with location, time and operator information.
- */
-export const TopBar: React.FC = () => {
+export function TopBar() {
   const mock = useMockFleet()
-  return (
-    <header className="h-14 border-b border-slate-800 flex items-center justify-between px-4 xl:px-6">
-      <div className="flex items-center gap-4 text-sm">
-        <span className="text-slate-400">{mock.map?.version ?? '正在加载地图'}</span>
-        <span className="inline-flex items-center gap-1 text-emerald-400 text-xs bg-emerald-950/40 px-2 py-0.5 rounded-full border border-emerald-700/60">
-          <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse" />
-          {mock.error ? '数据不可用' : mock.map ? 'Mock 更新中' : '加载中'}
-        </span>
-        <span className="inline-flex items-center gap-1 text-xs px-2 py-0.5 rounded-full bg-slate-900 border border-slate-700 text-slate-300">
-          多车 Mock · 非真实车辆
-        </span>
-      </div>
-      <div className="flex items-center gap-4 text-xs text-slate-400">
-        <a href={`${window.location.pathname}#/?page=monitor`} className="text-sky-200">退出预览并登录平台</a>
-        <a href={`${window.location.pathname}#/admin`} className="text-sky-200">组织管理（非预览）</a>
-        <span>{mock.vehicles.updatedAtWallMs ? new Date(mock.vehicles.updatedAtWallMs).toLocaleString('zh-CN', { hour12: false }) : '等待数据'}</span>
-        <div className="flex items-center gap-1">
-          <Wifi className="w-3 h-3" />
-          <span>{mock.error ? '加载失败' : '本地合成数据'}</span>
-        </div>
-        <div className="flex items-center gap-2">
-          <div className="w-6 h-6 rounded-full bg-slate-700 flex items-center justify-center text-[10px]">
-            OP
-          </div>
-          <span>mock-observer</span>
-        </div>
-      </div>
-    </header>
-  )
+  const status = mock.error ? '数据不可用' : mock.paused ? '已暂停' : mock.map ? '模拟数据' : '加载中'
+  return <div className="session">
+    <span className="preview-status" title="本地合成数据，非真实车辆，禁止控制">
+      <Activity size={15} aria-hidden="true" />{status} · 只读
+    </span>
+    {mock.vehicles.updatedAtWallMs && <time className="timestamp" title="模拟数据最近更新">
+      {new Date(mock.vehicles.updatedAtWallMs).toLocaleString('zh-CN', { hour12: false })}
+    </time>}
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger className="account" aria-label="预览账号菜单" title="mock-observer">
+        <CircleUserRound size={19} aria-hidden="true" /><ChevronDown size={14} aria-hidden="true" />
+      </DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align="end" sideOffset={8} className="account-menu">
+          <DropdownMenu.Label>mock-observer · 只读预览</DropdownMenu.Label>
+          <DropdownMenu.Item asChild>
+            <a href={mock.yard ? '?preview=1#/' : '?preview=1&demo=yard#/?page=drive&driveVehicle=sim-001'}>
+              <MonitorPlay size={16} aria-hidden="true" />{mock.yard ? '返回八车模拟' : '查看园区相机演示'}
+            </a>
+          </DropdownMenu.Item>
+          <DropdownMenu.Item asChild><a href={`${window.location.pathname}#/?page=monitor`}><LogIn size={16} />退出预览并登录平台</a></DropdownMenu.Item>
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+    <DebugSection title="本地模拟环境"><MockFleetControls /></DebugSection>
+  </div>
 }

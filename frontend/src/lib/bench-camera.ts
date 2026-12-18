@@ -1,6 +1,12 @@
+import { CAMERA_TIMING } from './control-timing'
+
 // The generated 640x480 bench frame carries 12 bytes across its top row.
 // Verify source identity, process epoch and CRC before reading the clock.
 export interface BenchClock { epoch: number; elapsed_ms: number; started: number; received: number }
+
+export const MAX_CAPTURE_AGE_MS = CAMERA_TIMING.maxCaptureAgeMs
+export const CLOCK_DRIFT = 1.001
+const CLOCK_VALID_MS = CAMERA_TIMING.clockValidMs
 
 export function generatedFrameStamp(pixels: Uint8ClampedArray, camera: number, epoch: number): number | undefined {
   if (pixels.length !== 96 * 4 || camera < 0 || camera > 2) return
@@ -25,13 +31,18 @@ export function decodeCaptureStamp(bytes: Uint8Array, camera: number, epoch: num
   return bytes.subarray(5, 10).reduce((value, byte) => value * 256 + byte, 0)
 }
 
-export function captureDeadline(clock: BenchClock, stamp: number, now: number): number {
-  if (now < clock.received || clock.received < clock.started || now - clock.started > 15000) return 0
+export function captureAgeMs(clock: BenchClock, stamp: number, now: number): number | undefined {
   const elapsed = now - clock.started
+  if (now < clock.received || clock.received < clock.started || elapsed > CLOCK_VALID_MS) return
   // The Gateway sampled after request start. Include RTT, timer resolution and 1000 ppm drift.
-  const age = clock.elapsed_ms + elapsed * 1.001 + 2 - stamp
-  if (!Number.isFinite(age) || age < 0 || age >= 1000) return 0
-  return Math.min(clock.started + 15000, now + (1000 - age) / 1.001)
+  const age = clock.elapsed_ms + elapsed * CLOCK_DRIFT + 2 - stamp
+  if (Number.isFinite(age) && age >= 0) return age
+}
+
+export function captureDeadline(clock: BenchClock, stamp: number, now: number): number {
+  const age = captureAgeMs(clock, stamp, now)
+  if (age === undefined || age >= MAX_CAPTURE_AGE_MS) return 0
+  return Math.min(clock.started + CLOCK_VALID_MS, now + (MAX_CAPTURE_AGE_MS - age) / CLOCK_DRIFT)
 }
 
 export function readGeneratedFrame(video: HTMLVideoElement, context: CanvasRenderingContext2D,

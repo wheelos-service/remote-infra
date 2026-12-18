@@ -34,6 +34,16 @@ exercise a real browser's cookie callback. It also does not test CA rollover, a
 separate vehicle Go client, or public ACME issuance; those require dedicated
 fixtures/environments.
 
+## Remembered browser login
+
+Use a disposable loopback deployment with its original generated administrator
+and Playwright Chromium installed. From the repository root, run
+`node frontend/scripts/browser-session-check.mjs "$STATE"` where `STATE` is
+the private directory passed to `infra/scripts/deploy.py --local --state`.
+The test uses a temporary browser profile and signs out after checking both
+portals across reload and restart. The Gateway's `TestBrowserSession` exercises
+concurrent rotation and simulated Redis expiration.
+
 ## Managed authentication acceptance
 
 ```bash

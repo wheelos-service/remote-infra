@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import http from 'node:http'
 import { test } from 'node:test'
@@ -123,12 +124,12 @@ const server = http.createServer(async (req, res) => {
       server_time_ms: nowServer(),
       timing_policy: {
         control_tick_ms: 50,
-        watchdog_pause_ms: 300,
+        watchdog_pause_ms: 1000,
         watchdog_lock_ms: 1500,
         rtc_reconnect_grace_ms: 1200,
         media_pause_grace_ms: 5000,
-        ack_budget_ms: 600,
-        feedback_timeout_ms: 1000,
+        ack_budget_ms: 1500,
+        feedback_timeout_ms: 1500,
         context_ttl_ms: 5000,
       },
     })
@@ -195,7 +196,10 @@ const load = name => {
 
 const { ViewingLifecycle } = load('viewing-lifecycle')
 const { ControlSessionClient } = load('control-session-client')
-const { ControlInput, GamepadInput, bindKeyboardInput, toV2ControlCommand, v2GamepadMapping } = load('control-input-adapter')
+const { ControlInput, GamepadInput, bindKeyboardInput, toV2ControlCommand, parseGamepadLayouts } = load('control-input-adapter')
+const v2GamepadMapping = parseGamepadLayouts(
+  JSON.parse(readFileSync(new URL('../public/gamepad-layouts.json', import.meta.url), 'utf8')),
+)[0].mapping
 const { bindCameraFeed, threeCamerasReady } = load('camera-feed')
 
 function ed25519Verify(publicKeyB64, payloadJson) {

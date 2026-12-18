@@ -1,35 +1,30 @@
-// Base timing primitives; secondary budgets are derived from these primitives
-// and can be overridden by Gateway's timing_policy contract within safety clamps.
-const BASE_PRIMITIVES = {
-  tickMs: 50,
-  pauseDropFactor: 6, // 6 * 50ms = 300ms (tolerates 5 consecutive Lossy drops)
-  lockFactor: 5, // 5 * 300ms = 1500ms
-  mediaPauseGraceMs: 5_000,
-  apiTimeoutMs: 3_000,
-} as const;
+import timing from '../../../teleop-gateway/internal/gateway/timing.json'
 
-const PAUSE_MS = BASE_PRIMITIVES.tickMs * BASE_PRIMITIVES.pauseDropFactor;
-const LOCK_MS = PAUSE_MS * BASE_PRIMITIVES.lockFactor;
+const { control: defaults, limits } = timing
+export const CAMERA_TIMING = timing.camera
+export const TELEMETRY_TIMING = timing.telemetry
+export const VEHICLE_ONLINE_MS = timing.vehicleOnlineMs
+export const RECEIVER_TTL_MS = timing.receiverTtlMs
+
+for (const group of [defaults, limits, timing.browser, CAMERA_TIMING, TELEMETRY_TIMING, { VEHICLE_ONLINE_MS, RECEIVER_TTL_MS }]) {
+  if (Object.values(group).some(ms => !Number.isSafeInteger(ms) || ms <= 0 || ms > 0x7fffffff)) {
+    throw new Error('Invalid duration in timing.json')
+  }
+}
+if (CAMERA_TIMING.minStallMs > CAMERA_TIMING.maxStallMs ||
+    timing.browser.sendBudgetMs >= defaults.watchdog_pause_ms ||
+    timing.browser.leaseRenewMinMs > timing.browser.leaseRenewMaxMs) {
+  throw new Error('Inconsistent timing.json limits')
+}
 
 export const CONTROL_TIMING = {
-  tickMs: BASE_PRIMITIVES.tickMs,
-  sendBudgetMs: Math.round(PAUSE_MS * 0.85),
-  ackBudgetMs: PAUSE_MS * 2,
-  feedbackTimeoutMs: PAUSE_MS * 3 + BASE_PRIMITIVES.tickMs * 2,
-  initialFeedbackTimeoutMs: BASE_PRIMITIVES.mediaPauseGraceMs,
-  apiTimeoutMs: BASE_PRIMITIVES.apiTimeoutMs,
-  rtcConnectTimeoutMs: BASE_PRIMITIVES.mediaPauseGraceMs,
-  rtcDisconnectBudgetMs: PAUSE_MS + BASE_PRIMITIVES.tickMs * 4,
-  rtcReconnectGraceMs: LOCK_MS - PAUSE_MS,
-  handoverTimeoutMs: BASE_PRIMITIVES.mediaPauseGraceMs * 2,
-  handoverPollMs: BASE_PRIMITIVES.tickMs * 4,
-  pageHiddenGraceMs: BASE_PRIMITIVES.apiTimeoutMs,
-  mediaPauseGraceMs: BASE_PRIMITIVES.mediaPauseGraceMs,
-  neutralizeBudgetMs: PAUSE_MS + BASE_PRIMITIVES.tickMs * 4,
-  controlYieldMs: 10,
-  leaseRenewMinMs: 200,
-  leaseRenewMaxMs: 30_000,
-} as const;
+  ...timing.browser,
+  tickMs: defaults.control_tick_ms,
+  ackBudgetMs: defaults.ack_budget_ms,
+  feedbackTimeoutMs: defaults.feedback_timeout_ms,
+  rtcReconnectGraceMs: defaults.rtc_reconnect_grace_ms,
+  mediaPauseGraceMs: defaults.media_pause_grace_ms,
+} as const
 
 export interface ServerTimingPolicy {
   control_tick_ms?: number;
@@ -55,22 +50,24 @@ function clampInt(value: number | undefined, min: number, max: number, fallback:
 }
 
 export function resolveControlTiming(policy?: ServerTimingPolicy): ResolvedControlTiming {
-  const tickMs = clampInt(policy?.control_tick_ms, 20, 100, CONTROL_TIMING.tickMs);
-  const pauseMs = clampInt(policy?.watchdog_pause_ms, 150, 1_000, tickMs * BASE_PRIMITIVES.pauseDropFactor);
-  const lockMs = clampInt(policy?.watchdog_lock_ms, pauseMs + tickMs, 3_000, pauseMs * BASE_PRIMITIVES.lockFactor);
+  const tickMs = clampInt(policy?.control_tick_ms, limits.minTickMs, limits.maxTickMs, CONTROL_TIMING.tickMs);
+  const pauseMs = clampInt(policy?.watchdog_pause_ms, limits.minPauseMs, limits.maxPauseMs,
+    tickMs * defaults.watchdog_pause_ms / defaults.control_tick_ms);
+  const lockMs = clampInt(policy?.watchdog_lock_ms, pauseMs + tickMs, limits.maxLockMs,
+    pauseMs * defaults.watchdog_lock_ms / defaults.watchdog_pause_ms);
   const rtcReconnectGraceMs = clampInt(
     policy?.rtc_reconnect_grace_ms,
     pauseMs,
     Math.max(pauseMs, lockMs - tickMs),
     Math.min(CONTROL_TIMING.rtcReconnectGraceMs, Math.max(pauseMs, lockMs - tickMs)),
   );
-  const ackBudgetMs = clampInt(policy?.ack_budget_ms, 200, 2_000, CONTROL_TIMING.ackBudgetMs);
+  const ackBudgetMs = clampInt(policy?.ack_budget_ms, limits.minAckMs, limits.maxAckMs, CONTROL_TIMING.ackBudgetMs);
   const feedbackTimeoutMs = clampInt(
     policy?.feedback_timeout_ms,
-    Math.max(ackBudgetMs, 400),
-    3_000,
+    Math.max(ackBudgetMs, limits.minFeedbackMs),
+    limits.maxFeedbackMs,
     CONTROL_TIMING.feedbackTimeoutMs,
   );
-  const mediaPauseGraceMs = clampInt(policy?.media_pause_grace_ms, 1_000, 10_000, CONTROL_TIMING.mediaPauseGraceMs);
+  const mediaPauseGraceMs = clampInt(policy?.media_pause_grace_ms, limits.minMediaGraceMs, limits.maxMediaGraceMs, CONTROL_TIMING.mediaPauseGraceMs);
   return { tickMs, ackBudgetMs, feedbackTimeoutMs, rtcReconnectGraceMs, mediaPauseGraceMs };
 }

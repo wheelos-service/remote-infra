@@ -1,0 +1,65 @@
+{
+  "control": {
+    "control_tick_ms": 50,
+    "watchdog_pause_ms": 1000,
+    "watchdog_lock_ms": 1500,
+    "rtc_reconnect_grace_ms": 1200,
+    "media_pause_grace_ms": 5000,
+    "ack_budget_ms": 1500,
+    "feedback_timeout_ms": 1500,
+    "context_ttl_ms": 5000
+  },
+  "limits": {
+    "minTickMs": 20,
+    "maxTickMs": 100,
+    "minPauseMs": 150,
+    "maxPauseMs": 1000,
+    "maxLockMs": 3000,
+    "minMediaGraceMs": 1000,
+    "maxMediaGraceMs": 10000,
+    "minAckMs": 200,
+    "maxAckMs": 2000,
+    "minFeedbackMs": 400,
+    "maxFeedbackMs": 3000
+  },
+  "operationsFreshnessMs": 10000,
+  "leaseMs": 30000,
+  "receiverTtlMs": 5000,
+  "vehicleOnlineMs": 10000,
+  "browser": {
+    "sendBudgetMs": 255,
+    "arbitrationMaxAgeMs": 1000,
+    "initialFeedbackTimeoutMs": 5000,
+    "apiTimeoutMs": 3000,
+    "rtcConnectTimeoutMs": 5000,
+    "rtcDisconnectBudgetMs": 500,
+    "handoverTimeoutMs": 10000,
+    "handoverPollMs": 200,
+    "pageHiddenGraceMs": 3000,
+    "neutralizeBudgetMs": 500,
+    "controlYieldMs": 10,
+    "leaseRenewMinMs": 200,
+    "leaseRenewMaxMs": 30000,
+    "retryBaseMs": 500,
+    "retryMaxMs": 2000
+  },
+  "camera": {
+    "maxCaptureAgeMs": 2000,
+    "maxResidenceMs": 2000,
+    "readyWindowMs": 2000,
+    "readyPollMs": 25,
+    "clockValidMs": 15000,
+    "clockSyncMs": 2000,
+    "clockTimeoutMs": 2000,
+    "minStallMs": 900,
+    "maxStallMs": 1500,
+    "stallPollMs": 100
+  },
+  "telemetry": {
+    "healthFreshMs": 3000,
+    "healthFutureToleranceMs": 100,
+    "freshSampleMs": 5000,
+    "futureToleranceMs": 5000,
+    "liveSampleMs": 500
+  }
+}
