@@ -11,7 +11,8 @@ import { readPedals, type PedalReadings } from '../lib/vehicle-telemetry'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import {
   ControlInput, GamepadInput, bindGamepadInput, bindKeyboardInput,
-  toV2ControlCommand, v2GamepadMapping, type GamepadView, type GamepadMapping,
+  toV2ControlCommand, type GamepadLayouts, type GamepadView, type GamepadMapping,
+  parseGamepadLayouts, gamepadLayout, rememberGamepadLayout,
 } from '../lib/control-input-adapter'
 
 const stateLabels: Record<ControllerState, string> = {
@@ -26,7 +27,7 @@ function withinBudget(promise: Promise<void>, message: string): Promise<void> {
   ])
 }
 
-export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics }: {
+type DrivingControlProps = {
   vehicleId: string
   bearer: string
   requestBlocker?: string
@@ -37,9 +38,31 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   onIntent: (vehicleId: string, command?: ControlCommand) => void
   onReadingsChange: (readings: ControlReadings) => void
   diagnostics?: TeleopDiagnosticsBuffer
-}) {
+}
+
+export function DrivingControlPanel(props: DrivingControlProps) {
+  const [layouts, setLayouts] = useState<GamepadLayouts>()
+  const [failed, setFailed] = useState(false)
+  useEffect(() => {
+    const abort = new AbortController()
+    fetch('gamepad-layouts.json', { cache: 'no-store', signal: abort.signal })
+      .then(response => {
+        if (!response.ok) throw new Error('Gamepad configuration unavailable')
+        return response.json()
+      })
+      .then(parseGamepadLayouts)
+      .then(setLayouts)
+      .catch(() => { if (!abort.signal.aborted) setFailed(true) })
+    return () => abort.abort()
+  }, [])
+  if (failed) return <p role="alert">无法加载手柄布局，请检查 gamepad-layouts.json 后刷新页面</p>
+  if (!layouts) return <p role="status">正在加载手柄布局</p>
+  return <ConfiguredControlPanel {...props} layouts={layouts} />
+}
+
+function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, layouts }: DrivingControlProps & { layouts: GamepadLayouts }) {
+  const v2GamepadMapping = layouts[0].mapping
   const controller = useRef<ControlSessionClient | undefined>(undefined)
-  const takeoverButton = useRef<HTMLButtonElement>(null)
   const sessionButton = useRef<HTMLButtonElement>(null)
   const disabledSession = useRef<ControlSessionClient | undefined>(undefined)
   const stoppedSession = useRef<ControlSessionClient | undefined>(undefined)
@@ -203,17 +226,38 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
         controller.current?.fail(error instanceof Error ? error.message : '输入处理失败')
       },
     })
+    const shortcutBlocker = (reset: boolean) => {
+      const active = controller.current
+      if (!active || !mediaReady.current || releasingSession.current) return '等待控制会话与画面就绪'
+      if (disabledSession.current === active) return '本次会话已停用手柄'
+      if (document.hidden || !document.hasFocus()) return '请返回驾驶页面'
+      if (reset) return active.resetBlocker
+      return active.takeoverBlocker || (stoppedSession.current === active ? '等待解除急停确认' : '')
+    }
     const monitor = new GamepadInput(controls, (value) => { if (mounted.current) setPad(value) },
       () => controller.current?.propulsionDirection ?? 0, () => controller.current?.supportsGearControl === true,
       {
         standardMapping: v2GamepadMapping,
+        mappingForPad: pad => {
+          const { mapping: layout } = gamepadLayout(pad, layouts)
+          setMapping({ ...layout })
+          return layout
+        },
         currentGear: () => controller.current?.actualGear,
         canDrive: () => mediaReady.current && controller.current?.handheldReady === true && stoppedSession.current !== controller.current,
-        takeover: () => takeoverButton.current?.click(),
-        resetBlocker: () => mediaReady.current && disabledSession.current !== controller.current ? controller.current?.resetBlocker ?? '控制未就绪' : '画面未就绪',
+        takeoverBlocker: () => shortcutBlocker(false),
+        takeover: () => {
+          const active = controller.current
+          if (!active) return
+          const command = active.takeoverHold
+          active.setCommand(command)
+          onIntent(vehicleId, command)
+          void active.tick()
+        },
+        resetBlocker: () => shortcutBlocker(true),
         resetGuardian: () => {
           const active = controller.current
-          if (!active || active.resetBlocker || !mediaReady.current || releasingSession.current) return
+          if (!active) return
           stoppedSession.current = active
           const reset: ControlCommand = { steering: 0, throttle: 0, brake: 0, direction: 0, guardian_reset: true }
           active.setCommand(reset)
@@ -239,7 +283,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
       applySafetyEvent('page_unload')
       onIntent(vehicleId)
     }
-  }, [bearer, vehicleId, onIntent, applySafetyEvent, clearSafetyTimer, clearMediaPauseTimer, triggerEmergencyStop])
+  }, [layouts, v2GamepadMapping, bearer, vehicleId, onIntent, applySafetyEvent, clearSafetyTimer, clearMediaPauseTimer, triggerEmergencyStop])
 
   useEffect(() => {
     const active = controller.current
@@ -336,7 +380,11 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
           const chassis = parsed.telemetry.chassis?.message
           next.updateChassisGear(parsed.telemetry.chassis, parsed.telemetry.published_at_ms)
           next.updateArbitration(parsed.sources?.vehicle_status, parsed.telemetry.chassis, parsed.telemetry.published_at_ms, parsed.sources_omitted === true)
-          if (next.resetConfirmed && stoppedSession.current === next && disabledSession.current !== next && !releasingSession.current) {
+          // The input monitor outlives a lease. A previous session's B press
+          // must not suppress RB once the new receiver confirms safe standby.
+          const previousStop = stoppedSession.current !== next && input.current?.isEmergencyLatched && next.cleanStandby
+          if ((previousStop || (next.resetConfirmed && stoppedSession.current === next)) &&
+              disabledSession.current !== next && !releasingSession.current) {
             input.current?.confirmEmergencyRecovery()
             stoppedSession.current = undefined
           }
@@ -393,19 +441,14 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
     link.click()
     setTimeout(() => URL.revokeObjectURL(url), 0)
   }
-  const requestTakeover = () => {
-    const active = controller.current
-    if (!active?.canTakeover || !document.hasFocus() || document.hidden ||
-        stoppedSession.current === active || !isControlReady(active.state, mediaReady.current)) return
-    const command = active.takeoverHold
-    active.setCommand(command)
-    onIntent(vehicleId, command)
-    void active.tick()
-  }
   const state = controller.current?.state ?? 'idle'
   const ready = isControlReady(state, videoReady) && Boolean(controller.current?.neutralAcknowledged)
-  const resetBlocker = !ready || disabledSession.current === controller.current ? '等待控制会话与画面就绪' : !pad?.confirmed ? '请确认手柄映射'
-    : !pad.neutral ? '请将手柄回中并松开其他按钮' : controller.current?.resetBlocker
+  const inputBlocker = !ready ? '等待控制会话与画面就绪'
+    : disabledSession.current === controller.current ? '本次会话已停用手柄'
+    : !pad?.confirmed ? '请确认手柄映射' : !pad.neutral ? '请将手柄回中并松开按钮' : ''
+  const resetBlocker = inputBlocker || controller.current?.resetBlocker
+  const takeoverBlocker = inputBlocker || controller.current?.takeoverBlocker ||
+    (stoppedSession.current === controller.current || input.current?.isEmergencyLatched ? '等待解除急停确认' : '')
   const busy = state !== 'closed' && state !== 'idle'
   const pendingAfterError = state === 'pending' && Boolean(controller.current?.cleanupError)
   useEffect(() => {
@@ -453,27 +496,19 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
               onClick={() => { if (busy) void releaseSession(); else void acquire() }}>
               {busy ? '释放并等待车辆交接' : '申请控制权'}
             </button>
-            <button ref={takeoverButton} type="button" disabled={!ready || !pad?.confirmed || !pad.neutral || !controller.current?.canTakeover || stoppedSession.current === controller.current || controller.current?.remoteControlActive} onClick={requestTakeover} className="action">
+            <button type="button" disabled={Boolean(takeoverBlocker)} className="action"
+              onClick={() => gamepad.current?.requestDashboardAction('takeover')}>
               {controller.current?.remoteControlActive ? '车端已接管 REMOTE' : '请求接管（制动保持）'}
             </button>
-            <button type="button" className="action touch-none" disabled={Boolean(resetBlocker)}
-              onPointerDown={event => {
-                if (!event.isPrimary || event.button !== 0) return
-                event.currentTarget.setPointerCapture(event.pointerId)
-                gamepad.current?.holdDashboardReset(true)
-              }}
-              onLostPointerCapture={() => gamepad.current?.holdDashboardReset(false)}
-              onPointerUp={() => gamepad.current?.holdDashboardReset(false)}
-              onPointerCancel={() => gamepad.current?.holdDashboardReset(false)}
-              onKeyDown={event => {
-                if (event.key === 'Enter' && !event.repeat) gamepad.current?.holdDashboardReset(true)
-              }}
-              onKeyUp={() => gamepad.current?.holdDashboardReset(false)}
-              onBlur={() => gamepad.current?.holdDashboardReset(false)}>
-              解除紧急状态（X）{pad?.resetProgress ? Math.floor(pad.resetProgress * 100) + '%' : ''}
+            <button type="button" className="action" disabled={Boolean(resetBlocker)}
+              onClick={() => gamepad.current?.requestDashboardAction('reset')}>
+              解除紧急状态（X）
             </button>
           </div>
-          <p role="status">{controller.current?.resetStatus || resetBlocker || '按住 X 或解除按钮 1 秒'}</p>
+          {ready && !controller.current?.remoteControlActive && <p role="status">
+            接管：{takeoverBlocker || '按 RB 或点击请求接管'}
+          </p>}
+          <p role="status">解除紧急状态：{controller.current?.resetStatus || resetBlocker || '按 X 或点击解除按钮'}</p>
           <p className="mt-2">{videoReady
             ? '三路画面正在出帧'
             : mediaPaused
@@ -481,6 +516,22 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
               : '三路画面未就绪：禁止申请或恢复输出'}</p>
         </div>
         <div>
+          {pad?.pad && <label className="flex items-center gap-2">手柄布局
+            <select disabled={busy} className="rounded border border-slate-700 bg-slate-950 p-2"
+              value={layouts.find(layout => Object.entries(layout.mapping).every(([key, value]) =>
+                mapping[key as keyof GamepadMapping] === value))?.id ?? ''}
+              onChange={event => {
+                const layout = layouts.find(item => item.id === event.target.value)
+                if (!layout || !pad.pad || busy) return
+                setMapping({ ...layout.mapping })
+                gamepad.current?.setMapping(layout.mapping)
+                if (!rememberGamepadLayout(pad.pad, layout.id)) setMessage('浏览器无法保存布局，仅本次生效')
+                event.currentTarget.blur()
+              }}>
+              {layouts.map(layout => <option key={layout.id} value={layout.id}>{layout.label}</option>)}
+              <option value="" disabled>自定义</option>
+            </select>
+          </label>}
           <details>
             <summary>手柄检测与映射</summary>
             <div className="mt-2 grid gap-2 sm:grid-cols-2">
@@ -520,6 +571,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
             <button type="button" className="action" disabled={!pad?.pad || Boolean(pad.validation)}
               onClick={() => gamepad.current?.confirmMapping(!pad?.confirmed)}>{pad?.confirmed ? '撤销映射确认' : '确认映射'}</button>
           </div>
+          {pad?.pad && <p className="mt-2">最近按键：{pad.lastPress || '等待按键'}（急停 {mapping.emergencyButton}，解除 {mapping.resetButton}，接管 {mapping.takeoverButton}）</p>}
           <p className="mt-2">{inputState.message} · {pad?.validation || pad?.message}</p>
         </div>
       </div>

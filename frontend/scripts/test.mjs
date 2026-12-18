@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import * as esbuild from 'esbuild'
@@ -65,6 +66,9 @@ const { ControlSessionClient, isControlReady } = controlSession
 const controlSafety = await loadBundle('control-safety')
 const { CONTROL_TIMING } = await loadBundle('control-timing')
 const controlInput = await loadBundle('control-input-adapter')
+const layoutConfig = JSON.parse(readFileSync(new URL('../public/gamepad-layouts.json', import.meta.url), 'utf8'))
+const layouts = controlInput.parseGamepadLayouts(layoutConfig)
+const v2GamepadMapping = layouts[0].mapping
 const cameraView = await loadBundle('camera-view')
 const cameraFeed = await loadBundle('camera-feed')
 const { cameraInstruments, cameraSample, decodeCameraState, displayChassisDeadline } = await loadBundle('camera-state')
@@ -715,9 +719,9 @@ test('shared input converts normalized intent to v2 integers without enabling le
   }
   assert.throws(() => convert({ mode: 'low_level', steering: 0, throttle: 0.5, brake: 0.5, direction: 1 }))
   assert.throws(() => convert({ mode: 'low_level', steering: 0, throttle: 0.0001, brake: 0.0001, direction: 1 }))
-  assert.equal(controlInput.v2GamepadMapping.autoEnterButton, -1)
-  assert.equal(controlInput.v2GamepadMapping.gearCycleButton, 6)
-  assert.equal(controlInput.v2GamepadMapping.requestControlButton, 7)
+  assert.equal(v2GamepadMapping.autoEnterButton, -1)
+  assert.equal(v2GamepadMapping.gearCycleButton, 6)
+  assert.equal(v2GamepadMapping.requestControlButton, 7)
 })
 
 test('v2 input capability gate stops held movement instead of passing gear or mode through', async () => {
@@ -756,7 +760,7 @@ test('shared gamepad uses the v2 adapter and centering neutralizes propulsion', 
   }
   try {
     input.setAvailable(true)
-    monitor.setMapping(controlInput.v2GamepadMapping)
+    monitor.setMapping(v2GamepadMapping)
     monitor.poll([pad], true)
     monitor.confirmMapping(true)
     monitor.poll([pad], true)
@@ -3931,7 +3935,21 @@ test('signed Guardian reset is one-shot, capability gated and requires a new ali
     await c.tick()
     assert.deepEqual(f.publishedCommands, [reset, controlProtocol.neutralCommand])
     assert.equal(c.canTakeover, false)
+    const resetTime = wall
     wall += 50
+    const manual = { message: { state: 'MANUAL', error_code: 'ERROR_NONE',
+      safety_override: 'SAFETY_OVERRIDE_NONE', reason: 'guardian_reset_to_standby' },
+      source_timestamp_ms: wall, age_ms: 0 }
+    const chassis = { message: { driving_mode: 'COMPLETE_AUTO_DRIVE', speed_mps: 0, steering_percentage: 16 },
+      source_timestamp_ms: wall, age_ms: 0 }
+    c.updateArbitration(manual, chassis, wall)
+    assert.match(c.resetStatus, /COMPLETE_AUTO_DRIVE/)
+    assert.equal(c.resetConfirmed, false)
+    chassis.message.driving_mode = 'COMPLETE_MANUAL'
+    c.updateArbitration(manual, { ...chassis, source_timestamp_ms: resetTime, age_ms: 50 }, wall)
+    assert.equal(c.resetConfirmed, false)
+    report(0.2, 'ERROR_NONE')
+    assert.equal(c.resetConfirmed, false)
     report(0, 'ERROR_NONE')
     assert.equal(c.resetConfirmed, true)
     assert.equal(c.handheldReady, false)
@@ -3954,4 +3972,143 @@ test('signed Guardian reset is one-shot, capability gated and requires a new ali
     assert.equal(c.handheldReady, true)
     c.setCommand(drive)
   } finally { await c.release() }
+})
+
+test('a previous lease stop may clear only with acknowledged, fresh stationary manual standby', async () => {
+  const f = controllerFixture()
+  const c = f.controller
+  const report = (speed = 0, mode = 'COMPLETE_MANUAL', error = 'ERROR_NONE', age = 0) => {
+    const wall = Date.now()
+    const sample = message => ({ message, source_timestamp_ms: wall - age, age_ms: age })
+    c.updateArbitration(sample({ state: 'MANUAL', error_code: error, safety_override: 'SAFETY_OVERRIDE_NONE' }),
+      sample({ speed_mps: speed, steering_percentage: 0, driving_mode: mode }), wall)
+  }
+  try {
+    await c.acquire()
+    f.accept()
+    report()
+    assert.equal(c.cleanStandby, false)
+    await c.tick()
+    f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    report(0, 'COMPLETE_MANUAL', 'ERROR_NONE', 2000)
+    assert.equal(c.cleanStandby, false)
+    report(0.11)
+    assert.equal(c.cleanStandby, false)
+    report(0, 'COMPLETE_AUTO_DRIVE')
+    assert.equal(c.cleanStandby, false)
+    report(0, 'COMPLETE_MANUAL', 'SYSTEM_STATUS_FAULT')
+    assert.equal(c.cleanStandby, false)
+    report()
+    assert.equal(c.cleanStandby, true)
+    assert.equal(c.takeoverBlocker, '')
+    c.setCommand({ ...controlProtocol.neutralCommand, brake: 100 })
+    report()
+    assert.equal(c.cleanStandby, false)
+    assert.equal(c.canTakeover, false)
+  } finally { await c.release() }
+})
+
+test('Chrome A1/X3 layout replays RB, A, X and RB through the signed controller', async context => {
+  const saved = new Map()
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k), removeItem: k => saved.delete(k),
+  } })
+  context.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else delete globalThis.localStorage
+  })
+  const pad = {
+    index: 0, id: 'test-controller', mapping: 'standard', connected: true,
+    axes: [0, 0, 0, 0], buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0 })),
+  }
+  assert.equal(controlInput.rememberGamepadLayout(pad, 'A1-X3'), true)
+  assert.equal(controlInput.gamepadLayout({ ...pad, id: 'other' }, layouts).mapping.resetButton, 2)
+  const f = controllerFixture()
+  const c = f.controller
+  let wall = Date.now()
+  context.mock.method(Date, 'now', () => wall)
+  const report = (state, reason) => {
+    wall += 50
+    const sample = message => ({ message, source_timestamp_ms: wall, age_ms: 0 })
+    c.updateArbitration(sample({ state, reason,
+      error_code: state === 'EMERGENCY' ? 'REMOTE_EMERGENCY_STOP' : 'ERROR_NONE',
+      safety_override: state === 'EMERGENCY' ? 'SAFETY_OVERRIDE_HARD_ESTOP' : 'SAFETY_OVERRIDE_NONE' }),
+    sample({ speed_mps: 0, steering_percentage: 12,
+      driving_mode: state === 'MANUAL' ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE' }), wall)
+  }
+  const input = new controlInput.ControlInput({
+    requireEmergencyConfirmation: true, send: async intent => c.setCommand(controlInput.toV2ControlCommand(intent)),
+    onChange: () => {}, onError: error => { throw error },
+  })
+  let view
+  const monitor = new controlInput.GamepadInput(input, value => { view = value }, () => 0, () => true, {
+    standardMapping: v2GamepadMapping, mappingForPad: device => controlInput.gamepadLayout(device, layouts).mapping,
+    canDrive: () => c.handheldReady, takeoverBlocker: () => c.takeoverBlocker,
+    takeover: () => c.setCommand(c.takeoverHold), resetBlocker: () => c.resetBlocker,
+    resetGuardian: () => c.setCommand({ ...controlProtocol.neutralCommand, guardian_reset: true }),
+  })
+  const poll = () => monitor.poll([pad], true)
+  const tap = i => {
+    pad.buttons[i] = { pressed: true, value: 1 }; poll(); poll()
+    pad.buttons[i] = { pressed: false, value: 0 }; poll()
+  }
+  const publish = async () => {
+    await c.tick()
+    f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    return f.publishedCommands.at(-1)
+  }
+  try {
+    poll()
+    assert.equal(view.confirmed, false)
+    monitor.confirmMapping(true)
+    await c.acquire()
+    f.accept()
+    await publish()
+    input.setAvailable(true)
+    report('MANUAL')
+    poll(); tap(5)
+    assert.deepEqual(await publish(), c.takeoverHold)
+    report('REMOTE')
+    poll(); tap(1)
+    assert.equal((await publish()).brake, 100)
+    report('EMERGENCY')
+    tap(2)
+    assert.equal((await publish()).brake, 100)
+    tap(3)
+    assert.equal((await publish()).guardian_reset, true)
+    assert.deepEqual(await publish(), controlProtocol.neutralCommand)
+    report('MANUAL', 'guardian_reset_to_standby')
+    assert.equal(c.resetConfirmed, true)
+    input.confirmEmergencyRecovery()
+    poll(); tap(5)
+    assert.deepEqual(await publish(), c.takeoverHold)
+    report('REMOTE')
+    assert.equal(c.handheldReady, true)
+    const fallback = controlInput.gamepadLayout(pad, [layouts[0]])
+    assert.deepEqual(fallback.mapping, layouts[0].mapping)
+    assert.notEqual(fallback.mapping, layouts[0].mapping)
+    controlInput.rememberGamepadLayout(pad, layouts[0].id)
+    assert.equal(controlInput.gamepadLayout(pad, layouts).mapping.resetButton, 2)
+  } finally { input.setAvailable(false); await c.release() }
+})
+
+
+test('runtime layouts inherit axes and reject invalid or conflicting bindings', () => {
+  const parse = controlInput.parseGamepadLayouts
+  const config = structuredClone(layoutConfig)
+  config.default.mapping.axisX = 2
+  config.profiles.push({ id: 'alternate', label: 'Alternate', mapping: { takeoverButton: 4 } })
+  const alternate = parse(config).at(-1).mapping
+  assert.equal(alternate.axisX, 2)
+  assert.equal(alternate.takeoverButton, 4)
+  assert.equal(alternate.autoEnterButton, -1)
+  for (const invalid of [{ resetButton: 1 }, { emergencyButton: -1 }, { takeoverButton: 1.5 },
+    { invertY: 'false' }, { axisY: 2 }, { autoEnterButton: 0 }, { resetButon: 3 }]) {
+    config.profiles.at(-1).mapping = invalid
+    assert.throws(() => parse(config))
+  }
+  config.profiles.at(-1).mapping = {}
+  config.profiles.at(-1).id = config.default.id
+  assert.throws(() => parse(config))
 })
