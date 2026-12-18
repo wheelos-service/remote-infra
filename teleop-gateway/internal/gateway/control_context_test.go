@@ -53,7 +53,7 @@ func TestDeviceControlContextAndSimulationFence(t *testing.T) {
 		t.Fatalf("acquire response missing server_time_ms: %+v", acquired)
 	}
 	wantPolicy := ControlTimingPolicy{
-		ControlTickMS: 50, WatchdogPauseMS: 300, WatchdogLockMS: 1500,
+		ControlTickMS: 50, WatchdogPauseMS: 1000, WatchdogLockMS: 1500,
 		RTCReconnectGraceMS: 1200, ACKBudgetMS: 1500, FeedbackTimeoutMS: 1500,
 		MediaPauseGraceMS: 5000, ContextTTLMS: 5000,
 	}

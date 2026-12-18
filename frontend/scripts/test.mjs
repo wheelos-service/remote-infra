@@ -1978,10 +1978,10 @@ test('control latency respects the feedback budget and reconnect grace without r
   assert.deepEqual(read(), { ageMs: 700, overdue: true })
   assert.equal(c.state, 'ready')
   c.setRtcReconnecting(true)
-  advance(899)
-  assert.deepEqual(read(), { ageMs: 1599, overdue: false })
+  advance(999) // Reconnect grace is clamped to the 1000 ms pause threshold.
+  assert.deepEqual(read(), { ageMs: 1699, overdue: false })
   advance(1)
-  assert.deepEqual(read(), { ageMs: 1600, overdue: true })
+  assert.deepEqual(read(), { ageMs: 1700, overdue: true })
   await c.tick()
   assert.equal(c.state, 'locked')
   assert.match(c.error, /RTC reconnection timed out/)

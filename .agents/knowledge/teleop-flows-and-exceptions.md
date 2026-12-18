@@ -161,7 +161,7 @@ flowchart LR
   C1["C1 申请控制权<br/>videoReady=true 前置<br/>ControlSessionClient.acquire + 校偏"]
   C2["C2 手柄输入与急停<br/>仅手柄比例输入 + 全局 Space<br/>0-100 / -100..100"]
   C3["C3 签发与传输<br/>20Hz Ed25519 签名<br/>Lossy DataChannel (vehicle.control.v2)"]
-  C4["C4 车端校验与两级看门狗<br/>ControlReceiver: 验签/防重放/时间窗<br/>300ms PAUSED -> 1500ms LOCKED"]
+  C4["C4 车端校验与两级看门狗<br/>ControlReceiver: 验签/防重放/时间窗<br/>1000ms 待命锁定或 PAUSED -> 1500ms LOCKED"]
   C5["C5 指令转换<br/>CyberControlPublisher<br/>throttle/speed 模式 + 静止换挡互锁"]
   C6["C6 安全仲裁<br/>GuardianComponent<br/>低速接管门限 + 300ms 斜率滤波"]
   C7["C7 底盘执行<br/>CanbusComponent / VehicleController<br/>DBW 控制 + source_timestamp 检查"]

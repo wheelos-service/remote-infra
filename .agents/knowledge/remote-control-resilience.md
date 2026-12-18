@@ -42,13 +42,14 @@ Separate **physical motion safety** from **control-session ownership**:
 
 3. **Implemented Cross-Component `PAUSED_HOLD` & Future Consolidation**:
    - Apollo `ControlReceiver` (`apollo-base/modules/teleop`) implements a
-     two-stage watchdog (`300 ms -> PAUSED` requiring `throttle == 0` recovery,
+     two-stage watchdog (`1000 ms -> PAUSED` requiring `throttle == 0` recovery,
      `1500 ms -> LOCKED`) paired with `5,000 ms` bounded context deadline, while
-     `Guardian` (`guardian_component.cc`) enforces its `300 ms`
+     `Guardian` (`guardian_component.cc`) enforces its `1000 ms`
      `/apollo/teleop/control` timeout (`HARD_ESTOP`).
    - Behavior across `apollo-base`, `teleop-gateway`, and `frontend`:
-     - **0 – 300 ms**: Packet-loss tolerance via `Lossy` DataChannel replacement.
-     - **300 ms – 1500 ms (`PAUSED_HOLD`)**: `ControlReceiver` enters
+     - **Under 1000 ms**: Packet-loss tolerance via `Lossy` DataChannel replacement.
+     - **Standby at ≥1000 ms**: Lock the session silently. After a takeover request, require fresh matching native Guardian and chassis evidence of AUTO or MANUAL after the takeover window before suppressing the safety hold.
+     - **Active REMOTE 1000 ms – <1500 ms (`PAUSED_HOLD`)**: `ControlReceiver` enters
        recoverable `PAUSED` and `CyberControlPublisher` refreshes 25% gentle
        service braking (`DrivingAction::START`, `is_in_safe_mode=false`) every
        200 ms without triggering `Guardian` `HARD_ESTOP` or destroying
@@ -58,7 +59,7 @@ Separate **physical motion safety** from **control-session ownership**:
        recovers, neutral/brake (`throttle == 0`) packets restore `ACCEPTED`;
        after a transient video pause, input resumes when the tab is focused,
        remote driving is ready, and the sticks are centered with mapped buttons released.
-     - **`> 1500 ms` / `> 5 s` video loss / lease loss / hardware `FAULT` / explicit exit**:
+     - **`≥ 1500 ms` / `> 5 s` video loss / lease loss / hardware `FAULT` / explicit exit**:
        Permanently lock/revoke the session, emit `STOP` (`Guardian HARD_ESTOP`),
        automatically release & complete `handover` confirmation (`PENDING ->
        CONFIRMED -> closed`) while keeping a persistent fault notice visible.
@@ -103,18 +104,18 @@ Resolved across `apollo-base` (`v1`), `data/sdk-kit` (`v2`), and `livekit-infra`
      `guardian_command.source_timestamp_sec()` when `safety_override == NONE`.
    - `DrivingControlPanel` parses `vehicle.state` (`vehicle_status` + `chassis`)
      to display authoritative Guardian arbitration and chassis mode.
-6. **True 300 ms watchdog boundary & single-camera IDR PTS resync**:
+6. **1000 ms watchdog boundary & single-camera IDR PTS resync**:
    - `ControlService::Feedback()` / `Poll()` emit to the Cyber sink only on
      status/revision transitions (never re-stamping stale `ACCEPTED` commands),
      and `CyberControlPublisher::Publish` ignores rejected or duplicate
      `accepted_sequence` feedback so `Guardian` sees real packet stalls at
-     300 ms instead of 600 ms.
+     1000 ms.
    - `media_backend.cc` receives `EncodedFrame::discontinuity` across the
      IPC boundary (`encoded_video.{h,cc}`) and re-anchors `base_pts[cam]` /
      `base_time[cam]` on the recovery IDR keyframe so single-camera pipeline
      restarts do not trip the 250 ms PTS freshness check across restarts.
-   - `CONTROL_TIMING.tickMs` is 50 ms (20 Hz), tolerating up to 5 consecutive
-     `Lossy` drops before the 300 ms watchdog.
+   - `CONTROL_TIMING.tickMs` is 50 ms (20 Hz), tolerating up to 19 consecutive
+     `Lossy` drops before the 1000 ms watchdog.
 7. **Explicit brake-hold remote takeover (`Guardian` gate alignment) & `0–100` / `speed` mode normalization**:
    - Wire protocol `vehicle.control.v2` (`api/schemas/vehicle-control.schema.json`,
      `control-protocol.ts`, `ControlReceiver`) normalizes `steering` to
@@ -136,18 +137,18 @@ Resolved across `apollo-base` (`v1`), `data/sdk-kit` (`v2`), and `livekit-infra`
      gamepad driving inputs (keyboard WASD driving is removed; `Space` remains
      a global emergency brake).
 8. **4-tier fault model, `503` classification & L1 video-pause brake-hold**:
-   - **L0 (<300 ms / HTTP 503)**: `ControlReceiver::UpdateContext` aligns its
+   - **L0 (<1000 ms / HTTP 503)**: `ControlReceiver::UpdateContext` aligns its
      bounded context horizon to **5,000 ms** (`2,000 ms` max single-request RTT)
      and `ControlService::Poll` polls every **500 ms** in steady state (`250 ms`
      on transient errors, `100 ms` while awaiting `LOCKED` handover), reducing
-     Gateway hot-path pressure 5x while keeping the 300 ms DataChannel motion
+     Gateway hot-path pressure 5x while keeping the 1000 ms DataChannel motion
      watchdog strict. `viewing-api.ts` and `control-session-client.ts` separate
      non-retryable policy/maintenance `503` responses from transient retryable `503`s;
      `ViewingLifecycle.start()` and `ControlSessionClient.acquire()` briefly
      retry transient HTTP `503` rejections, and explicit HTTP `4xx/503`
      acquire failures leave `ControlSessionClient` in `idle` (only uncertain
      timeouts `status=0` latch `locked`).
-   - **L1 (0.3 s – 5 s recoverable pause)**:
+   - **L1 (recoverable control or video pause)**:
      - **Video pause (`mediaPauseGraceMs = 5000`)**: When `videoReady` drops
        while `ControlSessionClient.state === 'ready'`, `DrivingControlPanel`
        immediately disables driving inputs and applies 20% service brake hold
@@ -163,10 +164,10 @@ Resolved across `apollo-base` (`v1`), `data/sdk-kit` (`v2`), and `livekit-infra`
        tracks/remounting on actual `Room` rebuild). Current read-only viewing
        tracks transport and current displayed frames independently; the
        separate three-camera gate applies only to driving.
-     - **Control link pause (`300 ms – 1500 ms` `PAUSED_HOLD`)**: When
+     - **Control link pause (`1000 ms – 1500 ms` `PAUSED_HOLD`)**: When
        `RoomEvent.Reconnecting` fires, `ControlSessionClient` pauses outbound
        ticks up to `rtcReconnectGraceMs = 1200 ms`, while vehicle
-       `ControlReceiver` enters `PAUSED` at `300 ms` (emitting `25%` gentle
+       `ControlReceiver` enters `PAUSED` at `1000 ms` (emitting `25%` gentle
        brake-hold via `CyberControlPublisher` every `200 ms` without tripping
        `Guardian` `HARD_ESTOP`) and recovers on neutral/brake (`throttle == 0`),
        before locking terminally at `1500 ms`.
