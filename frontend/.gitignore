@@ -5,3 +5,4 @@ public/maps/
 
 test-results/
 playwright-report/
+/tests/**/*.png

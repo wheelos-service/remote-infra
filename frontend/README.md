@@ -264,8 +264,10 @@ npm run build
 生产构建输出到 `dist/`。`npm test`、`npm run typecheck` 与 `npm run build` 会先构建共享包。
 构建包含 TypeScript 检查。开发预览使用 `npm run dev`。
 
-首次浏览器测试前执行 `npx playwright install chromium --only-shell`。在 macOS 上运行
-`npm run test:visual` 比对截图并检查交互和无障碍，其他系统可运行 `npm run test:a11y`。
+首次运行前执行 `npx playwright install chromium --only-shell`。
+运行 `npm run test:a11y` 检查无障碍和交互。截图基准仅保存在本地，不提交到 Git。
+首次比对前，在确认布局正确的版本上运行 `npm run test:visual -- --update-snapshots` 生成基准。
+之后运行 `npm run test:visual` 比对截图。
 测试使用合成地图和本地接口替身，无需准备私有地图。
 
 ## 公开运行配置
