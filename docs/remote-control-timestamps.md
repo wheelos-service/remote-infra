@@ -102,3 +102,15 @@ After a START request, only matching native Guardian and Canbus feedback
 (AUTO or MANUAL) sampled after the 150 ms takeover window permits silent
 timeout. Missing, stale or inconsistent feedback keeps the safety response
 armed. A timeout fences the session until new authority is granted.
+
+At 1,500 ms of client silence, the receiver locks the revision. If the last
+PAUSED brake hold was written successfully less than 1,000 ms ago, Teleop
+requests stationary release. Guardian maintains braking, requests MANUAL
+at standstill and waits for chassis confirmation. Missing or stale chassis
+feedback, faults and the release deadline (default 5 seconds) retain emergency
+protection. A skipped or failed hold keeps the emergency STOP path.
+
+The receiver requests lease release on its next matching ACTIVE context poll.
+The Gateway enters PENDING. Reconnection cannot revive the locked revision.
+The dashboard waits for confirmation for the same session. If the Gateway
+is unreachable, local braking proceeds independently and the lease can expire.

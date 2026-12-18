@@ -148,6 +148,8 @@ and stage-by-stage exception tables, see
   brake, START or STOP. After START, require matching fresh native Guardian
   and chassis AUTO or MANUAL feedback after the 150 ms takeover window to
   rule out REMOTE. Otherwise hold 25% brake until recovery or 1500 ms lock.
+  After a successful recent pause hold, command timeout requests a bounded
+  stop to MANUAL. The receiver fences the lease even if the browser is offline.
   Guardian independently hard-stops REMOTE if Cyber command age exceeds
   1000 ms. Explicit operator stops and hardware fault arbitration remain active.
 - Reverse/Park/Drive gear transitions (`D <-> R`, `-> P`) are rejected unless
