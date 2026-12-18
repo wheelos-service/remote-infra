@@ -1,7 +1,7 @@
 # Deploy from source
 
 Use this instead of the prebuilt package in [LAN setup](setup.md). You need a
-checkout of tag `1.1.4`, Git, Python 3, Docker Engine, and Docker Compose v2.
+checkout of tag `1.1.7`, Git, Python 3, Docker Engine, and Docker Compose v2.
 Your OS user must be able to run Docker. Docker compiles the applications;
 host Go and Node.js installations are unnecessary. Builds require internet access.
 The LiveKit image uses upstream master commit `4b9f2f75ed3bd0cb66fd38a3446a0a1ddc81fc2c`.
@@ -104,7 +104,7 @@ for the affected device.
 On a Linux AMD64 build host with Docker and internet access:
 
 ```bash
-python3 infra/scripts/package-release.py --version 1.1.4 \
+python3 infra/scripts/package-release.py --version 1.1.7 \
   --output /absolute/path/outside-the-checkout
 ```
 
