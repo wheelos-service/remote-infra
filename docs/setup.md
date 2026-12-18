@@ -136,7 +136,8 @@ covers recovery and backups.
 
 For an image update that preserves a customized generated Compose configuration,
 including external HTTPS ports and NAT mappings, install the [updater](../infra/scripts/teleop-update)
-once from a source checkout with `sudo install -m 0755 infra/scripts/teleop-update /usr/local/bin/teleop-update`.
+from the 1.1.7 checkout, even if an older updater is installed. This version also enables
+Casdoor refresh tokens for existing installations. Install it with `sudo install -m 0755 infra/scripts/teleop-update /usr/local/bin/teleop-update`.
 Run it as the deployment owner on the Docker host:
 
 ```bash

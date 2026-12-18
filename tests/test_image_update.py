@@ -4,7 +4,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 
 path = Path(__file__).resolve().parents[1] / 'infra/scripts/teleop-update'
@@ -15,6 +15,16 @@ loader.exec_module(updater)
 
 
 class ImageUpdateTest(unittest.TestCase):
+    def test_login_policy_uses_existing_browser_identity_only_for_refresh_aware_kits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            state = Path(directory)
+            updater.reconcile_login(object(), state)
+            values = {'browser_id': 'existing'}
+            (state / 'secrets.json').write_text(json.dumps(values))
+            deploy = Mock(DASHBOARD_REFRESH_HOURS=720)
+            updater.reconcile_login(deploy, state)
+            deploy.configure_dashboard_session.assert_called_once_with(state, values)
+
     def test_site_gateway_patch_is_verified_only_for_its_installed_release(self):
         base = 'registry/gateway@sha256:' + 'a' * 64
         patch_info = {'image': 'site-gateway:tested', 'image_id': 'sha256:' + 'b' * 64, 'base_image': base}
