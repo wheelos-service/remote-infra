@@ -17,10 +17,11 @@ Docker host. The release was built and tested on Ubuntu 24.04.
 - Use the same console and API from the host and other LAN computers.
 
 The release starts with an empty fleet and generated per-installation
-credentials. It does not include or configure vehicle software. Initial browser
-login tokens and login cookies are configured for seven days; deployment startup
-reconciles that setting. Vehicle and control-session credentials have separate
-lifetimes.
+credentials. It does not include or configure vehicle software. The dashboard and
+administration portal share a login for up to 30 days from interactive sign-in.
+The Gateway renews seven-day Casdoor access tokens within that window.
+Deployment startup reconciles the browser application's grants and lifetimes.
+Vehicle and control-session credentials have separate lifetimes.
 
 ## Current limits
 

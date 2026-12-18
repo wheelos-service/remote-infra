@@ -140,6 +140,7 @@ func (a *OIDCAuthenticator) Authenticate(ctx context.Context, rawToken string) (
 		Issuer:       a.issuer,
 		Audiences:    append([]string(nil), claims.Audience...),
 		TokenType:    claims.TokenType,
+		accessExpiry: claims.Expiry.Time(),
 		Name:         claims.Subject,
 		Organization: tenant,
 		Roles:        claimRoles(claims),

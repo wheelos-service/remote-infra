@@ -230,6 +230,7 @@ func (m *ManagedRuntime) authorizeRequest(r *http.Request, claims *UserClaims) (
 	if strings.HasPrefix(r.URL.Path, "/api/admin/") {
 		bound, err = m.resolveAdminClaims(r, claims)
 	} else if r.URL.Path == "/api/organizations/context" ||
+		r.URL.Path == sessionPath || r.URL.Path == sessionPath+"/restore" ||
 		(r.URL.Path == "/api/auth/me" && strings.TrimSpace(r.Header.Get("X-Organization-ID")) == "") {
 		bound, err = m.resolveIdentityClaims(r.Context(), claims)
 	} else {

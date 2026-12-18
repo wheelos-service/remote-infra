@@ -32,6 +32,7 @@ function providerHarness() {
     const previous = internals.ReactCurrentDispatcher.current
     index = 0
     internals.ReactCurrentDispatcher.current = {
+      useRef: initial => ({ current: initial }),
       useState(initial) {
         const current = index++
         if (!(current in states)) states[current] = initial

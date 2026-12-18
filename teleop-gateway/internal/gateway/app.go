@@ -63,6 +63,7 @@ type UserClaims struct {
 	UserID       string   `json:"-"`
 	Audiences    []string `json:"-"`
 	TokenType    string   `json:"-"`
+	accessExpiry time.Time
 	managed      *managedRequestClaims
 }
 
@@ -141,6 +142,7 @@ func Run() {
 	}
 	if onboarding != nil {
 		onboarding.SetRateLimitRedis(controlLeases.client)
+		registerBrowserSessions(mux, onboarding, controlLeases.client, os.Getenv("OIDC_AUDIENCE"))
 		onboarding.Register(mux, AuthenticationMiddleware)
 		workerContext, stopWorker := context.WithCancel(context.Background())
 		workerDone := make(chan struct{})
@@ -243,6 +245,9 @@ func withCORS(next http.Handler) http.Handler {
 			}
 		} else if origin != "" {
 			w.Header().Set("Access-Control-Allow-Origin", origin)
+			if strings.HasPrefix(r.URL.Path, "/api/auth/session") {
+				w.Header().Set("Access-Control-Allow-Credentials", "true")
+			}
 			w.Header().Set("Access-Control-Allow-Headers", "Authorization, Content-Type, X-Organization-ID")
 			w.Header().Set("Access-Control-Expose-Headers", "X-Request-ID, X-Error-Code")
 			w.Header().Set("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS")
