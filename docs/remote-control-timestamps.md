@@ -2,6 +2,14 @@
 
 Start with the **first fault** in the operator’s `teleop-diagnostics.json`. Match it to the same vehicle, control session, receiver instance, revision, and command sequence in the vehicle evidence. The Gateway grants and renews authority over HTTP. Signed commands and their feedback travel between browser and vehicle over LiveKit. A successful lease renewal and a vehicle command ACK therefore measure different paths.
 
+## Changing timing defaults
+
+Edit [timing.json](../teleop-gateway/internal/gateway/timing.json) and rebuild and deploy both the Gateway and dashboard. Both builds embed this public file. Running processes do not reload it. Keep secrets out of it.
+
+- `control` supplies the Gateway’s session and device policy and the dashboard’s fallback. Acquisition and renewal override browser defaults within `limits`. Keep feedback at least as long as the ACK deadline. Review safety limits separately from routine tuning.
+- `browser` sets local control deadlines. `camera` separates capture age, browser residence, continuous readiness, clock sampling and frame stalls. `telemetry` sets dashboard sample freshness. Durations are in milliseconds.
+- `CONTROL_LEASE_TTL_SECONDS` still overrides the Gateway’s `leaseMs`. Vehicle-side Apollo checks are independent.
+
 ## First-fault lookup
 
 | First symptom or reason | First comparison | What it isolates |

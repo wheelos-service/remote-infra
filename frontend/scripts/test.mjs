@@ -1468,6 +1468,33 @@ test('camera hook separates transport and fresh frames and ignores old Room even
   }
 })
 
+test('control and frame deadlines follow a custom build of timing.json', async () => {
+  const config = structuredClone(createRequire(import.meta.url)('../../teleop-gateway/internal/gateway/timing.json'))
+  config.control.ack_budget_ms = 850
+  config.camera.maxCaptureAgeMs = 700
+  config.camera.maxStallMs = 1100
+  const { outputFiles } = await esbuild.build({
+    stdin: {
+      contents: `export * from './control-timing'; export * from './bench-camera'; export * from './camera-feed'`,
+      resolveDir: new URL('../src/lib/', import.meta.url).pathname,
+    },
+    bundle: true, format: 'esm', write: false,
+    plugins: [{
+      name: 'test-timing',
+      setup(build) {
+        build.onLoad({ filter: /\/timing\.json$/ }, () => ({ contents: JSON.stringify(config), loader: 'json' }))
+      },
+    }],
+  })
+  const custom = await import(`data:text/javascript;base64,${Buffer.from(outputFiles[0].contents).toString('base64')}`)
+  assert.equal(custom.resolveControlTiming().ackBudgetMs, 850)
+  assert.equal(custom.resolveControlTiming({ ack_budget_ms: 600 }).ackBudgetMs, 600)
+  assert.equal(custom.adaptiveFrameStallMs(500, 5), 1100)
+  const clock = { started: 0, received: 0, elapsed_ms: 1000 }
+  assert.equal(custom.captureDeadline(clock, 302, 0), 0)
+  assert.ok(custom.captureDeadline(clock, 303, 0) > 0)
+})
+
 test('CONTROL_TIMING obeys strict ordering and resolveControlTiming clamps server timing_policy', async () => {
   const { resolveControlTiming } = await loadBundle('control-timing')
   assert.deepEqual(resolveControlTiming(), {

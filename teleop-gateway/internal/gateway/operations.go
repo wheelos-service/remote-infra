@@ -28,10 +28,10 @@ const (
 	OperationsHistoryLimit     = 300
 	OperationsAlertLimit       = 100
 	OperationsMissionLimit     = 100
-	OperationsFreshnessMS      = int64(10000)
 )
 
 var (
+	OperationsFreshnessMS = timing.OperationsFreshnessMS
 	ErrOperationsConflict = errors.New("operations snapshot conflicts with stored snapshot")
 	ErrMissionOutdated    = errors.New("mission snapshot is older than stored snapshot")
 )

@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { CONTROL_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
+import { CONTROL_TIMING, TELEMETRY_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
 import { controlSafetyDecision } from './control-safety'
 import { organizationHeaders, requestOrganization } from './organization-context'
 import {
@@ -50,7 +50,7 @@ export interface ControlConnection {
 // rather than coupling safety deadlines to packet cadence or sequence count.
 const MAX_PENDING_COMMANDS = 64
 const MAX_TRACE_EVENTS = 128
-const CHASSIS_GEAR_MAX_AGE_MS = 500
+const CHASSIS_GEAR_MAX_AGE_MS = TELEMETRY_TIMING.liveSampleMs
 const chassisGears = new Map<string, Gear | 'P'>([
   ['GEAR_DRIVE', 'D'], ['GEAR_REVERSE', 'R'], ['GEAR_NEUTRAL', 'N'], ['GEAR_PARKING', 'P'],
 ])
@@ -296,7 +296,7 @@ export class ControlSessionClient {
               !error.retryable || error.status === 0 || attempt >= 2) {
             throw error
           }
-          await new Promise<void>(resolve => setTimeout(resolve, 500 * 2 ** attempt))
+          await new Promise<void>(resolve => setTimeout(resolve, CONTROL_TIMING.retryBaseMs * 2 ** attempt))
           if (!this.canContinue()) return
         }
       }
@@ -700,7 +700,7 @@ export class ControlSessionClient {
         return
       }
       if (error instanceof ControlAPIError && error.retryable) {
-        const delay = Math.min(500 * 2 ** attempt, 2_000)
+        const delay = Math.min(CONTROL_TIMING.retryBaseMs * 2 ** attempt, CONTROL_TIMING.retryMaxMs)
         if (performance.now() + delay + CONTROL_TIMING.apiTimeoutMs < this.leaseDeadline) {
           this.renewTimer = setTimeout(() => {
             this.renewTimer = undefined

@@ -1,3 +1,5 @@
+import { CAMERA_TIMING } from './control-timing'
+
 export interface CameraFeedTrack {
   lookupFrameMetadata?(frame: {rtpTimestamp: number}): {userData?: Uint8Array} | undefined
   getRTCStatsReport?(): Promise<RTCStatsReport | undefined>
@@ -21,8 +23,8 @@ export interface CameraFeedOptions {
   onStats?: (stats: CameraFrameStats) => void
 }
 
-export const CAMERA_FRAME_TIMEOUT_MS = 1500
-const CAMERA_FRAME_MIN_STALL_MS = 900
+export const CAMERA_FRAME_TIMEOUT_MS = CAMERA_TIMING.maxStallMs
+const CAMERA_FRAME_MIN_STALL_MS = CAMERA_TIMING.minStallMs
 
 export function adaptiveFrameStallMs(emaIntervalMs: number, sampleCount: number): number {
   if (sampleCount < 3 || !Number.isFinite(emaIntervalMs) || emaIntervalMs <= 0) {
@@ -120,7 +122,7 @@ export function bindCameraFeed(track: CameraFeedTrack, video: HTMLVideoElement,
   if (hasCallback) frameId = video.requestVideoFrameCallback(frame)
   const timer = setInterval(() => {
     if (performance.now() - lastFrame >= stallBudgetMs) report(false)
-  }, 100)
+  }, CAMERA_TIMING.stallPollMs)
   return () => {
     if (stopped) return
     report(false)
