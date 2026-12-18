@@ -27,9 +27,14 @@
         "brake": { "type": "integer", "minimum": 0, "maximum": 100 },
         "direction": { "type": "integer", "minimum": -1, "maximum": 1 },
         "gear_request": { "enum": ["D", "N", "R"] },
+        "guardian_reset": { "const": true },
         "service_brake": { "const": true }
       },
       "dependentSchemas": {
+        "guardian_reset": {
+          "properties": { "steering": { "const": 0 }, "throttle": { "const": 0 }, "brake": { "const": 0 }, "direction": { "const": 0 } },
+          "maxProperties": 5
+        },
         "gear_request": {
           "properties": { "steering": { "const": 0 }, "throttle": { "const": 0 }, "brake": { "const": 20 }, "direction": { "const": 0 } },
           "not": { "required": ["service_brake"] }

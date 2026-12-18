@@ -114,7 +114,7 @@ test('LT cycles from fresh chassis feedback and retries the same target after a 
 test('RT requests control once before a session, only after confirmation and a fresh foreground press', t => {
     let requests = 0;
     const h = setup(t, undefined, undefined, undefined, {toggleControl: () => requests++});
-    h.monitor.setMapping({...defaultGamepadMapping, requestControlButton: 5});
+    h.monitor.setMapping({...defaultGamepadMapping, requestControlButton: 5, takeoverButton: -1});
     h.button(5, true); h.poll(); h.monitor.confirmMapping(true); h.poll();
     assert.equal(requests, 0);
     h.button(5, false); h.poll();
@@ -593,4 +593,77 @@ test('left vertical and right horizontal axes do not drive or steer', async t =>
     const h = setup(t); await h.arm();
     h.device.axes = [0,-1,1,0]; h.poll(); h.tick(); await settle();
     assert.deepEqual(h.sent, []);
+});
+
+test('X requires an uninterrupted neutral second, RB a separate press after confirmation', async t => {
+    let resets = 0, takeovers = 0, blocker = '';
+    const h = setup(t, undefined, undefined, undefined, {
+        resetBlocker: () => blocker, resetGuardian: () => resets++, takeover: () => takeovers++,
+    });
+    await h.arm();
+    h.input.emergencyStop();
+    const pollFor = count => {
+        for (let i = 0; i < count; ++i) { h.advance(100); h.poll(); }
+    };
+    h.button(2, true); h.poll(); pollFor(9);
+    assert.equal(h.view.resetProgress, 0.9);
+    h.button(2, false); h.poll();
+    h.button(2, true); h.poll(); pollFor(5);
+    blocker = 'stale'; h.poll(); blocker = ''; pollFor(15);
+    assert.equal(resets, 0);
+    h.button(2, false); h.poll();
+    h.button(2, true); h.button(5, true); h.poll(); pollFor(12);
+    h.button(5, false); pollFor(12);
+    assert.equal(resets, 0);
+    h.button(2, false); h.poll();
+    h.button(2, true); h.poll(); pollFor(10);
+    assert.equal(resets, 1);
+    pollFor(12);
+    assert.equal(resets, 1);
+    assert.equal(h.input.isEmergencyLatched, true);
+    h.button(2, false); h.poll();
+    h.button(5, true); h.poll();
+    h.input.confirmEmergencyRecovery(); h.poll();
+    assert.equal(takeovers, 0);
+    h.button(5, false); h.poll(); h.button(5, true); h.poll(); h.poll();
+    assert.equal(takeovers, 1);
+});
+
+test('reset mapping, disconnect, foreground and dashboard holds use the same interlocks', async t => {
+    let resets = 0;
+    const h = setup(t, undefined, undefined, undefined, {resetGuardian: () => resets++});
+    await h.arm();
+    assert.match(validateMapping({...defaultGamepadMapping, resetButton: 5}, h.device), /重复/);
+    h.monitor.setMapping({...defaultGamepadMapping, resetButton: 3});
+    h.monitor.confirmMapping(true); h.poll();
+    h.button(3, true); h.poll();
+    h.monitor.disconnected(0); h.poll(); h.monitor.confirmMapping(true);
+    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
+    assert.equal(resets, 0);
+    h.button(3, false); h.poll(); h.monitor.holdDashboardReset(true); h.poll();
+    h.poll(false); h.poll();
+    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
+    assert.equal(resets, 0);
+    h.monitor.holdDashboardReset(true); h.poll();
+    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
+    assert.equal(resets, 1);
+});
+
+test('a held or off-center shortcut cannot activate when eligibility returns', async t => {
+    let resets = 0, takeovers = 0;
+    const h = setup(t, undefined, undefined, undefined, {
+        resetGuardian: () => resets++, takeover: () => takeovers++,
+    });
+    await h.arm();
+    h.device.axes[0] = 0.8; h.button(5, true); h.poll();
+    h.device.axes[0] = 0; h.poll();
+    assert.equal(takeovers, 0);
+    h.button(5, false); h.poll();
+    h.button(2, true); h.poll(); h.advance(1100); h.poll();
+    assert.equal(resets, 0);
+    h.button(2, false); h.poll(); h.button(2, true); h.poll();
+    for (let i = 0; i < 4; i++) { h.advance(200); h.poll(); }
+    h.button(1, true); h.poll();
+    assert.equal(h.input.isEmergencyLatched, true);
+    assert.equal(resets, 0);
 });

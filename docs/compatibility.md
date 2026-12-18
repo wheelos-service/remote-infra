@@ -70,6 +70,33 @@ entries and empty or absent lists require no migration or per-vehicle edits.
 The percent-command receiver polls the instance-bound native-v3 context,
 accepts signed v2 packets, and reports native handback for the same revision.
 
+#### Guardian emergency recovery
+
+[Native patch for Apollo teleop-V1 at e00891b5cc](../infra/apollo/guardian-reset.patch)
+covers the receiver, Cyber adapter, PadMessage and Guardian. Upgrade these
+components together. The browser requires reliable, session-bound `APPLIED`
+feedback with reason `cyber_published_reset_v1` before enabling reset. This
+uses the existing reason field so older strict feedback parsers keep working.
+An acknowledgement alone never clears the browser emergency latch.
+
+1. Acquire the session with RT (7). Confirm the mapping and keep the dashboard
+   in focus. B (1) remains emergency stop and LT (6) cycles gears.
+2. For Guardian `REMOTE_EMERGENCY_STOP` or `REMOTE_CMD_TIMEOUT`, stop the
+   vehicle (absolute speed at most 0.1 m/s), center the sticks and release
+   other buttons. Hold X (2) or **解除紧急状态（X）** for one second.
+   Releasing early cancels the request. Release and press again to retry.
+3. Wait for fresh Guardian `MANUAL` with `guardian_reset_to_standby`,
+   no safety override or error, and chassis `COMPLETE_MANUAL`. The session
+   stays connected. If confirmation times out, check the reported fault.
+4. Press RB (5) to request steering-aligned 20% brake hold. Release the
+   button and center controls. Driving requires fresh Guardian `REMOTE`
+   and an engaged chassis. RT releases the session.
+
+A reset uses `PadMessage.request_guardian_reset` with RESET. Standby RESET
+and neutral START cannot clear a remote emergency. Hardware, CAN, driver
+intervention and system monitor faults require their normal recovery paths.
+The bounded release on connection loss runs independently.
+
 #### Handheld gears and service brake
 
 The browser enables handheld driving after the bound receiver returns reliable
@@ -89,13 +116,14 @@ and renewal, so an older Gateway can still apply its shorter deadlines.
 The four required signed v2 command values are `steering, throttle, brake,
 direction`. The Ed25519 signature covers the UTF-8 JSON array of version, type,
 vehicle ID, session ID, client instance ID, receiver instance ID, revision,
-sequence, timestamp and those four integers, in that order. The two optional
+sequence, timestamp and those four integers, in that order. The three optional
 extensions are mutually exclusive.
 
 | Input | Signed extension after the four integers | Receiver behavior |
 | --- | --- | --- |
 | LT gear cycle (N → D → R → N) | Append the value of `gear_request` as a JSON string, e.g. `"R"` | One request with steering, throttle and direction zero and brake 20%. A fresh known chassis gear, speed at or below 0.1 m/s in magnitude and the Guardian brake interlock permit the shift. |
 | Service brake | Append JSON boolean `true` for `service_brake: true` | Apply the requested 1–100% service brake with zero throttle and direction. Steering remains proportional. |
+| Guardian reset | Append the JSON string `"guardian_reset"` for `guardian_reset: true` | All four integers must be zero. The receiver checks signature, authority, sequence and a 500 ms timestamp window. The adapter requires fresh native chassis and Guardian samples. |
 | Other commands | End the array after direction | Idle, heartbeats, steering and propulsion leave gear selection alone. The existing emergency-stop command uses 100% brake, zero throttle and zero direction. |
 
 Throttle requires D or R in a chassis sample less than 500 ms old. The
