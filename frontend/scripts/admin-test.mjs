@@ -20,7 +20,7 @@ const { outputFiles } = await esbuild.build({
       export const renderDirectory = props => renderToStaticMarkup(<AdminDirectory {...props} />);
       export const render = () => renderToStaticMarkup(<StaticRouter location="/admin"><Admin /></StaticRouter>);
       export const renderForms = props => renderToStaticMarkup(<AdminForms {...props} />);
-      export const renderError = error => renderToStaticMarkup(<AdminNotice error={api.adminErrorMessage(error)} />);
+      export const renderError = error => renderToStaticMarkup(<AdminNotice error={error} />);
       export const renderOnboarding = props => renderToStaticMarkup(<OnboardingForms {...props} />);
       export const renderOperations = props => renderToStaticMarkup(<OnboardingOperations {...props} />);
       export const renderInstallation = props => renderToStaticMarkup(<InstallationInstructions {...props} />);
@@ -67,7 +67,7 @@ const { outputFiles } = await esbuild.build({
       }`,
     resolveDir: process.cwd(), loader: 'tsx',
   },
-  bundle: true, format: 'cjs', platform: 'node', write: false,
+  bundle: true, jsx: 'automatic', format: 'cjs', platform: 'node', write: false,
   plugins: [{
     name: 'admin-auth-test-boundary',
     setup(build) {
@@ -117,7 +117,8 @@ test('administrator unauthenticated display makes no requests and exposes no cre
     assert.match(html, /管理员登录/)
     assert.match(html, /Casdoor/)
     assert.match(html, />返回运营平台<\/a>/)
-    assert.equal((html.match(/<a /g) ?? []).length, 1)
+    assert.match(html, /<nav[^>]+aria-label="主导航"/)
+    assert.deepEqual([...html.matchAll(/<a [^>]*href="([^"]+)"/g)].map(match => match[1]), ['#workspace', '/', '#/admin'])
     assert.doesNotMatch(html, /page=monitor|\/teleop|preview=1/)
     assert.doesNotMatch(html, /<form|type="password"|Bearer |client_secret|access_token/)
     await assert.rejects(() => api.fetchAdminContext(''), /请先登录/)
@@ -269,7 +270,9 @@ test('administrator errors preserve correlation, deny unauthorized access and ex
       await assert.rejects(() => api.fetchAdminContext('test-bearer'), error => {
         const html = renderError(error)
         assert.match(html, /role="alert"/)
-        assert.match(html, /request_id: req-/)
+        assert.match(api.adminErrorMessage(error), /request_id: req-/)
+        assert.match(html, /调试视图.*request_id: req-/)
+        assert.doesNotMatch(html.match(/<p role="alert".*?<\/p>/)[0], /request_id|upstream unavailable|MANAGED_DRAIN_REQUIRED/)
         if (error.status === 403) assert.match(html, /没有此组织的管理权限/)
         if (error.status === 401) assert.match(html, /重新登录/)
         if (error.status === 409) {
