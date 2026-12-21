@@ -595,75 +595,91 @@ test('left vertical and right horizontal axes do not drive or steer', async t =>
     assert.deepEqual(h.sent, []);
 });
 
-test('X requires an uninterrupted neutral second, RB a separate press after confirmation', async t => {
-    let resets = 0, takeovers = 0, blocker = '';
-    const h = setup(t, undefined, undefined, undefined, {
-        resetBlocker: () => blocker, resetGuardian: () => resets++, takeover: () => takeovers++,
-    });
-    await h.arm();
-    h.input.emergencyStop();
-    const pollFor = count => {
-        for (let i = 0; i < count; ++i) { h.advance(100); h.poll(); }
-    };
-    h.button(2, true); h.poll(); pollFor(9);
-    assert.equal(h.view.resetProgress, 0.9);
-    h.button(2, false); h.poll();
-    h.button(2, true); h.poll(); pollFor(5);
-    blocker = 'stale'; h.poll(); blocker = ''; pollFor(15);
-    assert.equal(resets, 0);
-    h.button(2, false); h.poll();
-    h.button(2, true); h.button(5, true); h.poll(); pollFor(12);
-    h.button(5, false); pollFor(12);
-    assert.equal(resets, 0);
-    h.button(2, false); h.poll();
-    h.button(2, true); h.poll(); pollFor(10);
-    assert.equal(resets, 1);
-    pollFor(12);
-    assert.equal(resets, 1);
-    assert.equal(h.input.isEmergencyLatched, true);
-    h.button(2, false); h.poll();
-    h.button(5, true); h.poll();
-    h.input.confirmEmergencyRecovery(); h.poll();
-    assert.equal(takeovers, 0);
-    h.button(5, false); h.poll(); h.button(5, true); h.poll(); h.poll();
-    assert.equal(takeovers, 1);
-});
-
-test('reset mapping, disconnect, foreground and dashboard holds use the same interlocks', async t => {
-    let resets = 0;
-    const h = setup(t, undefined, undefined, undefined, {resetGuardian: () => resets++});
-    await h.arm();
-    assert.match(validateMapping({...defaultGamepadMapping, resetButton: 5}, h.device), /重复/);
-    h.monitor.setMapping({...defaultGamepadMapping, resetButton: 3});
-    h.monitor.confirmMapping(true); h.poll();
-    h.button(3, true); h.poll();
-    h.monitor.disconnected(0); h.poll(); h.monitor.confirmMapping(true);
-    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
-    assert.equal(resets, 0);
-    h.button(3, false); h.poll(); h.monitor.holdDashboardReset(true); h.poll();
-    h.poll(false); h.poll();
-    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
-    assert.equal(resets, 0);
-    h.monitor.holdDashboardReset(true); h.poll();
-    for (let i = 0; i < 6; ++i) { h.advance(200); h.poll(); }
-    assert.equal(resets, 1);
-});
-
-test('a held or off-center shortcut cannot activate when eligibility returns', async t => {
+test('two emergency cycles each require one X edge and a separate RB after confirmation', async t => {
     let resets = 0, takeovers = 0;
     const h = setup(t, undefined, undefined, undefined, {
         resetGuardian: () => resets++, takeover: () => takeovers++,
     });
     await h.arm();
+    for (let cycle = 1; cycle <= 2; ++cycle) {
+        h.button(1, true); h.poll(); h.button(1, false); h.poll();
+        h.button(2, true); h.poll();
+        assert.equal(resets, cycle);
+        for (let i = 0; i < 25; ++i) { h.advance(100); h.poll(); }
+        assert.equal(resets, cycle);
+        assert.equal(h.input.isEmergencyLatched, true);
+        h.button(2, false); h.poll();
+        h.button(5, true); h.poll();
+        h.input.confirmEmergencyRecovery(); h.poll();
+        assert.equal(takeovers, cycle - 1);
+        h.button(5, false); h.poll(); h.button(5, true); h.poll(); h.poll();
+        assert.equal(takeovers, cycle);
+        h.button(5, false); h.poll();
+    }
+});
+
+test('reset remapping, reconnect, focus and dashboard actions require fresh neutral input', async t => {
+    let resets = 0, takeovers = 0;
+    const h = setup(t, undefined, undefined, undefined, {
+        resetGuardian: () => resets++, takeover: () => takeovers++,
+    });
+    await h.arm();
+    assert.match(validateMapping({...defaultGamepadMapping, resetButton: 5}, h.device), /重复/);
+    h.monitor.setMapping({...defaultGamepadMapping, resetButton: 3});
+    h.monitor.confirmMapping(true); h.poll();
+    h.button(3, true); h.poll();
+    assert.equal(resets, 1);
+    h.monitor.disconnected(0); h.poll(); h.monitor.confirmMapping(true); h.poll();
+    h.button(3, false); h.poll(); h.poll(false);
+    h.monitor.requestDashboardAction('reset');
+    h.poll(); h.advance(1100);
+    h.monitor.requestDashboardAction('reset');
+    assert.equal(resets, 1);
+    h.poll(); h.monitor.requestDashboardAction('reset');
+    h.monitor.requestDashboardAction('takeover');
+    assert.equal(resets, 2);
+    assert.equal(takeovers, 0);
+    h.poll(); h.monitor.requestDashboardAction('takeover');
+    assert.equal(takeovers, 1);
+});
+
+test('blocked, conflicting or stale presses remain consumed until release and B takes priority', async t => {
+    let resets = 0, takeovers = 0, blocker = 'stale';
+    const h = setup(t, undefined, undefined, undefined, {
+        resetBlocker: () => blocker, resetGuardian: () => resets++, takeover: () => takeovers++,
+    });
+    await h.arm();
     h.device.axes[0] = 0.8; h.button(5, true); h.poll();
     h.device.axes[0] = 0; h.poll();
-    assert.equal(takeovers, 0);
     h.button(5, false); h.poll();
-    h.button(2, true); h.poll(); h.advance(1100); h.poll();
-    assert.equal(resets, 0);
-    h.button(2, false); h.poll(); h.button(2, true); h.poll();
-    for (let i = 0; i < 4; i++) { h.advance(200); h.poll(); }
-    h.button(1, true); h.poll();
+    h.button(2, true); h.poll(); blocker = ''; h.poll();
+    h.button(2, false); h.poll();
+    h.button(2, true); h.button(5, true); h.poll(); h.button(5, false); h.poll();
+    h.button(2, false); h.poll();
+    h.advance(1100); h.button(2, true); h.poll(); h.poll();
+    h.button(2, false); h.poll();
+    h.button(2, true); h.button(1, true); h.poll();
     assert.equal(h.input.isEmergencyLatched, true);
     assert.equal(resets, 0);
+    assert.equal(takeovers, 0);
+});
+
+test('last observed button and shortcut rejection survive release without repeating a held press', async t => {
+    let blocker = '等待车端', takeovers = 0;
+    const h = setup(t, undefined, undefined, undefined, {
+        takeoverBlocker: () => blocker, takeover: () => takeovers++,
+    });
+    await h.arm();
+    h.button(5, true); h.poll(); blocker = ''; h.poll();
+    h.button(5, false); h.poll();
+    assert.match(h.view.lastPress, /^5 .*等待车端/);
+    assert.equal(takeovers, 0);
+    h.button(5, true); h.poll(); h.poll();
+    assert.equal(takeovers, 1);
+    h.button(5, false); h.poll();
+    h.button(3, true); h.poll(); h.button(3, false); h.poll();
+    assert.equal(h.view.lastPress, '3');
+    h.input.setAvailable(false);
+    h.button(2, true); h.poll(); h.button(2, false); h.poll();
+    assert.match(h.view.lastPress, /^2 .*等待控制会话/);
 });

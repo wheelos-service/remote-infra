@@ -5,12 +5,64 @@ import { controlCommandSchema, type ControlCommand } from './control-protocol'
 export { ControlInput, bindKeyboardInput } from '@livekit-infra/teleop-shared/control-input'
 export { GamepadInput, bindGamepadInput } from '@livekit-infra/teleop-shared/gamepad-input'
 export type { GamepadView, GamepadMapping } from '@livekit-infra/teleop-shared/gamepad-input'
-import { defaultGamepadMapping } from '@livekit-infra/teleop-shared/gamepad-input'
+import type { GamepadMapping } from '@livekit-infra/teleop-shared/gamepad-input'
 
-export const v2GamepadMapping = {
-  ...defaultGamepadMapping,
-  parkButton: -1, autoEnterButton: -1, autoExitButton: -1,
+const index = z.number().int().nonnegative()
+const optionalIndex = index.or(z.literal(-1))
+const mappingSchema = z.object({
+  axisX: optionalIndex, axisY: optionalIndex, invertX: z.boolean(), invertY: z.boolean(),
+  emergencyButton: index, resetButton: index, takeoverButton: index,
+  gearCycleButton: optionalIndex, requestControlButton: optionalIndex,
+  upButton: optionalIndex, downButton: optionalIndex, leftButton: optionalIndex, rightButton: optionalIndex,
+}).strict()
+const layoutSchema = z.object({
+  id: z.string().regex(/^[a-zA-Z0-9_-]+$/), label: z.string().trim().min(1), mapping: mappingSchema,
+}).strict()
+const configSchema = z.object({
+  default: layoutSchema,
+  profiles: z.array(layoutSchema.extend({ mapping: mappingSchema.partial() })),
+}).strict()
+
+export function parseGamepadLayouts(raw: unknown) {
+  const config = configSchema.parse(raw)
+  const ids = new Set<string>()
+  return [config.default, ...config.profiles].map(({ id, label, mapping }) => {
+    if (ids.has(id)) throw new Error('重复的手柄布局 ID')
+    ids.add(id)
+    const merged = { ...config.default.mapping, ...mapping }
+    const buttons = Object.entries(merged).filter(([key, value]) => key.endsWith('Button') && value !== -1)
+    if (new Set(buttons.map(([, value]) => value)).size !== buttons.length ||
+        (merged.axisX >= 0 && merged.axisX === merged.axisY)) throw new Error('映射编号不能重复')
+    // V2 does not support the legacy park or autonomous mode actions.
+    const value: GamepadMapping = { ...merged, parkButton: -1, autoEnterButton: -1, autoExitButton: -1 }
+    return { id, label, mapping: value }
+  })
 }
+export type GamepadLayouts = ReturnType<typeof parseGamepadLayouts>
+
+type PadIdentity = Pick<Gamepad, 'id' | 'mapping' | 'buttons' | 'axes'>
+function layoutKey(pad: PadIdentity) {
+  return 'teleop.faceButtons.' + JSON.stringify([pad.id, pad.mapping, pad.axes.length, pad.buttons.length])
+}
+
+export function gamepadLayout(pad: PadIdentity, layouts: GamepadLayouts) {
+  try {
+    const saved = localStorage.getItem(layoutKey(pad))
+    if (saved) {
+      // A removed profile must not silently auto-confirm the default by reference.
+      return layouts.find(layout => layout.id === saved) ?? { ...layouts[0], mapping: { ...layouts[0].mapping } }
+    }
+  } catch { /* Storage may be disabled. */ }
+  return layouts[0]
+}
+
+export function rememberGamepadLayout(pad: PadIdentity, id: string) {
+  try {
+    localStorage.setItem(layoutKey(pad), id)
+    return true
+  } catch { return false }
+}
+
 const normalized = z.number().finite().min(-1).max(1)
 const inputSchema = z.discriminatedUnion('mode', [
   z.object({

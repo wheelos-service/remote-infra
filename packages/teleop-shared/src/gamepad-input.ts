@@ -8,7 +8,9 @@ export const vehicleActionButtons = {
 const nextGearAction = {P: 'gear_neutral', N: 'gear_drive', D: 'gear_reverse', R: 'gear_neutral'} as const;
 type TriggerControls = {
     standardMapping?: GamepadMapping;
+    mappingForPad?: (pad: Pad) => GamepadMapping;
     currentGear?: () => keyof typeof nextGearAction | undefined;
+    takeoverBlocker?: () => string;
     resetBlocker?: () => string;
     resetGuardian?: () => void;
     takeover?: () => void;
@@ -40,7 +42,8 @@ export type GamepadView = {
     pad: Pad | null;
     confirmed: boolean;
     message: string;
-    validation: string; resetProgress: number; neutral: boolean;
+    validation: string; neutral: boolean;
+    lastPress?: string;
 };
 
 export function validateMapping(mapping: GamepadMapping, pad: Pad): string {
@@ -83,22 +86,33 @@ export class GamepadInput {
     private requestHeld = true;
 
     private emergencyHeld = false;
-    private resetStart?: number;
     private lastPoll = -Infinity;
     private shortcutArmed = false;
-    private dashboardHeld = false;
+    private pressed: number[] = [];
+    private lastPress?: string;
     private neutral = false;
 
-    holdDashboardReset(held: boolean): void {
-        if (held && !this.dashboardHeld && this.resetStart !== undefined) this.cancelShortcuts();
-        this.dashboardHeld = held;
-        if (!held) this.resetStart = undefined;
+    requestDashboardAction(action: 'reset' | 'takeover'): void {
+        if (!this.confirmed || !this.neutral || !this.shortcutArmed || !this.input.isAvailable ||
+            performance.now() - this.lastPoll > TELEOP_TIMING.gamepadSampleTimeoutMs) return;
+        this.runShortcut(action);
+    }
+
+    private runShortcut(action: 'reset' | 'takeover'): string {
+        // Consume the edge even when blocked. New eligibility never fires a held key.
+        this.shortcutArmed = false;
+        const reset = action === 'reset';
+        if (!reset && this.input.isEmergencyLatched) return '等待解除急停确认';
+        const blocker = reset ? this.triggers.resetBlocker?.() : this.triggers.takeoverBlocker?.();
+        if (blocker) return blocker;
+        const request = reset ? this.triggers.resetGuardian : this.triggers.takeover;
+        if (!request) return '该操作不可用';
+        request();
+        return '已请求，等待车端确认';
     }
 
     private cancelShortcuts(): void {
         this.shortcutArmed = false;
-        this.resetStart = undefined;
-        this.dashboardHeld = false;
         this.neutral = false;
     }
 
@@ -112,8 +126,7 @@ export class GamepadInput {
     private report(): void {
         this.onView({devices: this.devices, selectedIndex: this.selectedIndex, pad: this.pad,
             confirmed: this.confirmed, message: this.message,
-            validation: this.validation, neutral: this.neutral,
-            resetProgress: this.resetStart === undefined ? 0 : (performance.now() - this.resetStart) / 1000,
+            validation: this.validation, neutral: this.neutral, lastPress: this.lastPress,
         });
     }
 
@@ -190,11 +203,20 @@ export class GamepadInput {
             this.cancelShortcuts();
             this.disarm('已识别手柄，请观察轴值和按钮编号后确认映射');
             this.identity = identity;
+            if (this.triggers.mappingForPad) this.mapping = this.triggers.mappingForPad(pad);
+            this.lastPress = undefined;
+            this.pressed = [];
             this.confirmed = Boolean(firstConnection && this.mapping === this.triggers.standardMapping && pad.mapping === 'standard' &&
                 !validateMapping(this.mapping, pad));
             this.requestHeld = true;
         }
         this.pad = pad;
+        // Snapshot button indices. Chrome may reuse the Gamepad object between polls.
+        const pressed = pad.buttons.flatMap((button, index) => button.pressed ? [index] : []);
+        const key = pressed.join(' + ');
+        const newPress = pressed.some(index => !this.pressed.includes(index));
+        this.pressed = pressed;
+        if (newPress) this.lastPress = key;
         const actions = Object.entries(vehicleActionButtons)
             .filter(([key]) => {
                 const index = this.mapping[key as keyof typeof vehicleActionButtons];
@@ -209,6 +231,7 @@ export class GamepadInput {
         if (!foreground || this.validation || !this.confirmed) {
             this.cancelShortcuts();
             this.disarm(!foreground ? '手柄输入已暂停：页面失焦或正在编辑' : this.validation || '等待确认手柄映射');
+            if (newPress) this.lastPress = key + ' · ' + this.message;
             this.report();
             return;
         }
@@ -224,37 +247,25 @@ export class GamepadInput {
         this.lastPoll = now;
         const reset = down(this.mapping.resetButton);
         const takeover = down(this.mapping.takeoverButton);
-        const buttons = pad.buttons.filter(b => b.pressed).length;
-        this.neutral = Math.abs(x) <= 0.15 && Math.abs(y) <= 0.15 &&
-            !this.input.isKeyboardEnabled && buttons === Number(reset) + Number(takeover);
-        const shortcut = reset || takeover || this.dashboardHeld;
-        if (!shortcut) {
-            this.resetStart = undefined;
-            this.shortcutArmed = this.neutral;
-        }
+        const centered = Math.abs(x) <= 0.15 && Math.abs(y) <= 0.15;
+        this.neutral = centered && !this.input.isKeyboardEnabled && pressed.length === 0;
+        const shortcut = reset || takeover;
+        if (!shortcut) this.shortcutArmed = this.neutral;
         if (emergency && this.input.isAvailable) {
             this.cancelShortcuts();
             if (newEmergency || !this.input.isEmergencyLatched) this.input.emergencyStop();
             this.disarm('紧急制动已触发');
         } else if (shortcut) {
             this.disarm('请松开按钮后再操作');
-            if (!this.shortcutArmed || !this.neutral || !this.input.isAvailable ||
-                Number(reset) + Number(takeover) + Number(this.dashboardHeld) !== 1) {
-                this.cancelShortcuts();
-            } else if (takeover && this.resetStart !== undefined) {
-                this.cancelShortcuts();
-            } else if (takeover) {
-                this.shortcutArmed = false;
-                if (!this.input.isEmergencyLatched) this.triggers.takeover?.();
-            } else if (this.triggers.resetBlocker?.()) {
-                this.cancelShortcuts();
-            } else {
-                this.resetStart ??= now;
-                if (now - this.resetStart >= 1000) {
-                    this.resetStart = undefined;
-                    this.shortcutArmed = false;
-                    this.triggers.resetGuardian?.();
-                }
+            const blocker = pressed.length !== 1 ? '请单独按下按钮'
+                : !centered ? '请将手柄回中'
+                : this.input.isKeyboardEnabled ? '请先关闭键盘驾驶'
+                : !this.input.isAvailable ? '等待控制会话与画面就绪'
+                : !this.shortcutArmed ? '请回中并松开按钮后重按' : '';
+            if (blocker) this.cancelShortcuts();
+            if (newPress) {
+                const result = blocker || this.runShortcut(reset ? 'reset' : 'takeover');
+                this.lastPress = key + (reset ? ' · 解除紧急状态 · ' : ' · 请求接管 · ') + result;
             }
         } else if (requestPressed) {
             this.disarm('会话按钮已按下');
