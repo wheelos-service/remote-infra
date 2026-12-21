@@ -1,5 +1,6 @@
+import { CAMERA_TIMING, RECEIVER_TTL_MS } from '../lib/control-timing'
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { MAX_CAPTURE_AGE_MS, captureAgeMs, captureDeadline, decodeCaptureStamp, readGeneratedFrame, type BenchClock } from '../lib/bench-camera'
+import { CLOCK_DRIFT, MAX_CAPTURE_AGE_MS, captureAgeMs, captureDeadline, decodeCaptureStamp, readGeneratedFrame, type BenchClock } from '../lib/bench-camera'
 import { organizationHeaders, requestOrganization } from '../lib/organization-context'
 import { teleopConfig } from '../lib/teleop-config'
 import type { CameraFeedTrack } from '../lib/camera-feed'
@@ -59,7 +60,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     return !document.hidden && connected && names.every(name => {
       const track = tracks[name]
       const sample = track && samples.current.get(track)
-      return sample && frames[name] === track && sample.until > now && now - sample.since >= 2000
+      return sample && frames[name] === track && sample.until > now && now - sample.since >= CAMERA_TIMING.readyWindowMs
     })
   }, [])
   useEffect(() => {
@@ -72,7 +73,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
         const response = await fetch(teleopConfig.gatewayUrl.replace(/\/$/, '') +
           '/api/vehicles/' + encodeURIComponent(vehicle) + '/control/bench-clock', {
           cache: 'no-store', headers: {Authorization: 'Bearer ' + bearer, ...organizationHeaders(requestOrganization())},
-          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(2000)]),
+          signal: AbortSignal.any([abort.signal, AbortSignal.timeout(CAMERA_TIMING.clockTimeoutMs)]),
         })
         if (response.status === 403) {
           clock.current = undefined
@@ -90,7 +91,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
             displayed.current.clear()
           }
           clock.current = {epoch: data.epoch, elapsed_ms: data.elapsed_ms, started, received: performance.now()}
-          receiverUntil.current = Number.isSafeInteger(data.receiver_ttl_ms) ? started + Math.min(data.receiver_ttl_ms, 5000) : 0
+          receiverUntil.current = Number.isSafeInteger(data.receiver_ttl_ms) ? started + Math.min(data.receiver_ttl_ms, RECEIVER_TTL_MS) : 0
           setRequestBlocker(({
             lease_held: '车辆控制权已被占用',
             awaiting_vehicle: '上次控制已撤销，等待车辆确认已退出远程驾驶',
@@ -100,10 +101,10 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
           setEligible(true)
         }
       } catch { /* Existing samples expire on the monotonic deadline. */ }
-      if (!abort.signal.aborted) timer = setTimeout(sync, 2000)
+      if (!abort.signal.aborted) timer = setTimeout(sync, CAMERA_TIMING.clockSyncMs)
     }
     void sync()
-    const poll = setInterval(() => { setReady(check()); setReceiverReady(performance.now() < receiverUntil.current) }, 25)
+    const poll = setInterval(() => { setReady(check()); setReceiverReady(performance.now() < receiverUntil.current) }, CAMERA_TIMING.readyPollMs)
     return () => {
       abort.abort(); clearTimeout(timer); clearInterval(poll)
       clock.current = undefined; samples.current.clear(); displayed.current.clear()
@@ -153,7 +154,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
       return
     }
     displayed.current.set(track, { clock: sync, stamp, until })
-    windows.current.get(name)?.age(MAX_CAPTURE_AGE_MS - (until - now) * 1.001)
+    windows.current.get(name)?.age(MAX_CAPTURE_AGE_MS - (until - now) * CLOCK_DRIFT)
     samples.current.set(track, {until, stamp, since: previous && previous.until > now ? previous.since : now})
   }, [diagnostics, invalidate])
   return {eligible, ready, requestBlocker, receiverReady, sample, present, check, invalidate, latency}

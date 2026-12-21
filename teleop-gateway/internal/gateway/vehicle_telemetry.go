@@ -11,10 +11,9 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const (
-	vehicleOnlineWindow = 10 * time.Second
-	maxRetiredStreams   = 64
-)
+var vehicleOnlineWindow = time.Duration(timing.VehicleOnlineMS) * time.Millisecond
+
+const maxRetiredStreams = 64
 
 var errTelemetryConflict = errors.New("telemetry sequence or stream conflicts with stored state")
 

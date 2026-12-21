@@ -1,3 +1,4 @@
+import { CAMERA_TIMING } from '../lib/control-timing'
 import { Camera, Expand, Gauge, Maximize, Minimize, PanelsTopLeft, Pause, Play, VideoOff } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { Battery } from '../components/VehicleStatus'
@@ -72,7 +73,7 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
       onFrameRef.current?.(name, value, track)
     }, {
       requireFrameCallback,
-      maxResidenceMs: requireFrameCallback ? 2000 : undefined,
+      maxResidenceMs: requireFrameCallback ? CAMERA_TIMING.maxResidenceMs : undefined,
       onPresented: count => presentedRef.current?.(name, track, count),
       onFrame: rtpTimestamp => {
         if (video.current) sampleRef.current?.(name, track, video.current, rtpTimestamp)

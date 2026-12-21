@@ -8,7 +8,7 @@ import (
 	"github.com/redis/go-redis/v9"
 )
 
-const defaultControlLeaseTTL = 30 * time.Second
+var defaultControlLeaseTTL = time.Duration(timing.LeaseMS) * time.Millisecond
 
 type ControlLeaseStore struct {
 	client redis.UniversalClient

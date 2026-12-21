@@ -1,10 +1,12 @@
+import { CAMERA_TIMING } from './control-timing'
+
 // The generated 640x480 bench frame carries 12 bytes across its top row.
 // Verify source identity, process epoch and CRC before reading the clock.
 export interface BenchClock { epoch: number; elapsed_ms: number; started: number; received: number }
 
-export const MAX_CAPTURE_AGE_MS = 2000
-const CLOCK_DRIFT = 1.001
-const CLOCK_VALID_MS = 15_000
+export const MAX_CAPTURE_AGE_MS = CAMERA_TIMING.maxCaptureAgeMs
+export const CLOCK_DRIFT = 1.001
+const CLOCK_VALID_MS = CAMERA_TIMING.clockValidMs
 
 export function generatedFrameStamp(pixels: Uint8ClampedArray, camera: number, epoch: number): number | undefined {
   if (pixels.length !== 96 * 4 || camera < 0 || camera > 2) return
