@@ -134,6 +134,8 @@ class AuthenticationDeploymentTest(unittest.TestCase):
         self.assertTrue(browser["disableSelfSignup"])
         self.assertEqual(browser["providers"], [])
         self.assertEqual(browser["expireInHours"], 168)
+        self.assertEqual(browser["refreshExpireInHours"], 720)
+        self.assertEqual(browser["grantTypes"], ["authorization_code", "refresh_token"])
         self.assertEqual(browser["cookieExpireInHours"], 168)
         self.assertEqual({item["name"] for item in browser["signupItems"]},
                          {"Username", "Password", "Confirm password", "Invitation code"})
@@ -147,7 +149,8 @@ class AuthenticationDeploymentTest(unittest.TestCase):
             "grantTypes": ["authorization_code"], "disableSelfSignup": True,
             "signinItems": [{"name": "Password"}], "custom_setting": "preserve",
         }
-        saved = {**original, "expireInHours": 168, "cookieExpireInHours": 168}
+        saved = {**original, "expireInHours": 168, "cookieExpireInHours": 168,
+            "grantTypes": ["authorization_code", "refresh_token"], "refreshExpireInHours": 720}
         with tempfile.TemporaryDirectory() as directory, patch.object(deployment, "request", side_effect=[
             {"status": "ok", "data": original}, {"status": "ok", "data": "Affected"},
             {"status": "ok", "data": saved},
@@ -158,7 +161,8 @@ class AuthenticationDeploymentTest(unittest.TestCase):
             self.assertIn("/api/update-application?", request.call_args_list[1].args[1])
             before = state / "dashboard-session-before.json"
             self.assertEqual(json.loads(before.read_text()), {
-                "application": original["name"], "expireInHours": 0.1, "cookieExpireInHours": 0,
+                "application": original["name"], "grantTypes": ["authorization_code"], "refreshExpireInHours": None,
+                "expireInHours": 0.1, "cookieExpireInHours": 0,
             })
             self.assertEqual(before.stat().st_mode & 0o777, 0o600)
         self.assertEqual(original["expireInHours"], 0.1)
@@ -168,6 +172,7 @@ class AuthenticationDeploymentTest(unittest.TestCase):
             "owner": "admin", "name": "authentication-test-browser",
             "organization": "authentication-test", "clientId": "fixture-browser",
             "expireInHours": 168, "cookieExpireInHours": 168,
+            "grantTypes": ["authorization_code", "refresh_token"], "refreshExpireInHours": 720,
         }
         with patch.object(deployment, "request", return_value={"status": "ok", "data": original}) as request:
             deployment.configure_dashboard_session(Path("/unused"), {"browser_id": "fixture-browser"})

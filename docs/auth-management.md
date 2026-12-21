@@ -5,6 +5,25 @@ console's administrator entry (`/#/admin`) with the initial account from the
 private `administrator.txt` file. Select the organization before managing its
 people or vehicles. The first organization is named **Fleet**.
 
+## Browser login
+
+Deploy the Gateway and frontend together. Both deployment scripts reconcile
+the existing Casdoor browser application on startup. The access token and
+Casdoor sign-in cookie last seven days. Refresh tokens last 30 days.
+
+The Gateway exchanges the PKCE code at `POST /api/auth/session` and returns an
+opaque Secure, HttpOnly, SameSite=Strict cookie scoped to that path. It keeps
+encrypted credentials in Redis using the protected installation key.
+`POST /api/auth/session/restore` checks the current managed identity and
+renews access without moving the original 30-day deadline. Each portal loads
+current permissions and keeps the access token in memory. Loss of the Redis
+record or encryption key requires fresh credentials.
+
+On a shared computer, release control and select **退出登录** before leaving.
+The console calls `DELETE /api/auth/session`, signs out other tabs and sends
+the browser to Casdoor to end its session. Closing the browser keeps the login.
+Reopening it never restores control authority or signing keys.
+
 ## Invite a person
 
 1. Open **人员管理**, enter a username, and choose the role.
