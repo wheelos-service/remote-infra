@@ -354,6 +354,14 @@ policy. Do not enable it until the native revocation and physical handover
 criteria have been verified on an approved bench. A zero speed, writer success,
 HTTP acknowledgement or lease timeout alone is not such evidence.
 
+If an offline browser cannot release, a locked native receiver posts
+[`session_id` and `revision`](../api/schemas/vehicle-control-timeout.schema.json)
+to `POST /api/vehicles/{vehicle_id}/control/timeout/{instance}`. The Gateway
+requires vehicle-self authentication, the current heartbeat and the original
+receiver binding. A matching lease moves to PENDING and returns 202. Retries
+while PENDING are safe. Both persistent guards remain until physical handover.
+Older Gateways rely on browser release or lease expiry.
+
 Managed native-v3 receivers use the instance-specific
 `POST /api/vehicles/{vehicle_id}/control/handover/ack/{instance}` route.
 They report revocation and vehicle-confirmed handback for the current session

@@ -3,6 +3,7 @@
 This folder holds cross-component API and wire contracts consumed by the
 frontend, Gateway, and vehicle clients.
 
+- `schemas/vehicle-control-timeout.schema.json` — native receiver timeout release request.
 - `schemas/vehicle-control-handover-ack.schema.json` — device handover acknowledgement.
 - `schemas/vehicle-control.schema.json` — signed vehicle-control packets; the current wire version is 2.
 - `schemas/vehicle-media-demand.schema.json` — device media-demand response.

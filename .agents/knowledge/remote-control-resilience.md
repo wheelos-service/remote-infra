@@ -59,10 +59,12 @@ Separate **physical motion safety** from **control-session ownership**:
        recovers, neutral/brake (`throttle == 0`) packets restore `ACCEPTED`;
        after a transient video pause, input resumes when the tab is focused,
        remote driving is ready, and the sticks are centered with mapped buttons released.
-     - **`≥ 1500 ms` / `> 5 s` video loss / lease loss / hardware `FAULT` / explicit exit**:
-       Permanently lock/revoke the session, emit `STOP` (`Guardian HARD_ESTOP`),
-       automatically release & complete `handover` confirmation (`PENDING ->
-       CONFIRMED -> closed`) while keeping a persistent fault notice visible.
+     - **Command loss at 1500 ms** locks the revision. A recent successful
+       PAUSED hold allows a stationary release request. Guardian brakes,
+       requests MANUAL at standstill and requires chassis confirmation.
+       A missed hold, hardware fault or failed handover retains emergency
+       protection. The native receiver requests Gateway release independently
+       of the browser. The dashboard checks for confirmation on reconnect.
    - Future enhancement: consolidate workbench video and control `Room`
      lifecycles into a single authenticated Room if RBAC token separation is
      unified, and extend `PAUSED_HOLD` to longer windows (`8–15 s`) with an

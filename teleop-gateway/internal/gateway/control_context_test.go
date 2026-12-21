@@ -369,3 +369,47 @@ func TestNativeHandbackAfterRestartBeforeRevocation(t *testing.T) {
 		})
 	}
 }
+
+func TestOfflineClientReceiverRelease(t *testing.T) {
+	f := newControlContextFixture(t)
+	t.Setenv("NATIVE_BENCH_VEHICLES_JSON", `["car-2"]`)
+	path := "/api/vehicles/car-2/control"
+	instance := "0123456789abcdef0123456789abcdef"
+	other := "1123456789abcdef0123456789abcdef"
+	poll := func(id string) { f.request(t, "GET", path+"/context/native-v3-percent/"+id, "device2", "", 200) }
+	poll(instance)
+	acquire := `{"contract_version":3,"protocol_version":2,"client_instance_id":"bench-test","public_key_b64":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}`
+	r := f.request(t, "POST", path+"/acquire", "controller", acquire, 200)
+	var sess controlSessionResponse
+	if err := json.Unmarshal(r.Body.Bytes(), &sess); err != nil {
+		t.Fatal(err)
+	}
+	id := sess.Session.SessionID
+	route := path + "/timeout/" + instance
+	body := fmt.Sprintf(`{"revision":1,"session_id":%q}`, id)
+	f.request(t, "POST", route, "controller", body, 403)
+	f.request(t, "POST", route, "device1", body, 403)
+	f.request(t, "POST", route, "device2", strings.Replace(body, "1,", "2,", 1), 409)
+	f.request(t, "POST", route, "device2", strings.Replace(body, id, "stale", 1), 409)
+	f.request(t, "POST", route, "device2", strings.Replace(body, "{", `{"revision":1,`, 1), 400)
+	poll(other)
+	f.request(t, "POST", route, "device2", body, 409)
+	f.request(t, "POST", path+"/timeout/"+other, "device2", body, 409)
+	poll(instance)
+	f.request(t, "POST", "/api/control/"+id+"/renew", "controller", "{}", 200)
+	f.request(t, "POST", route, "device2", body, 202)
+	f.request(t, "POST", route, "device2", body, 202)
+	if f.redis.Exists(controlLeaseKey("car-2")) || f.redis.Exists(controlSessionIndexKey(id)) {
+		t.Fatal("lease survived timeout")
+	}
+	if f.redis.HGet(controlHandoverKey("car-2"), "state") != "PENDING" || f.redis.HGet(controlHandoverKey("car-2"), "edge_revocation_applied") != "0" {
+		t.Fatal("timeout bypassed handover")
+	}
+	f.request(t, "POST", path+"/acquire", "controller", acquire, 409)
+	ack := fmt.Sprintf(`{"revision":1,"session_id":%q,"edge_revocation_applied":true,"vehicle_handover_confirmed":false}`, id)
+	f.request(t, "POST", path+"/handover/ack/"+instance, "device2", ack, 202)
+	f.request(t, "POST", path+"/acquire", "controller", acquire, 409)
+	f.request(t, "POST", path+"/handover/ack/"+instance, "device2", strings.Replace(ack, "false", "true", 1), 204)
+	f.request(t, "POST", path+"/acquire", "controller", acquire, 200)
+	f.request(t, "POST", route, "device2", body, 409)
+}
