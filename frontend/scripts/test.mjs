@@ -641,7 +641,16 @@ test('developer map preserves metric aspect ratio and prioritizes selected label
   assert.equal(fleetOverview.markerLabels([{ ...rows[0], position: { x: 1e9, y: 1e9 } }], view, 800, 400, 'sim-001')[0].label, undefined)
   const shown = labels.filter((value) => value.label)
   for (let i = 0; i < shown.length; i++) for (let j = i + 1; j < shown.length; j++) {
-    assert.ok(Math.abs(shown[i].label.x - shown[j].label.x) >= 112 || Math.abs(shown[i].label.y - shown[j].label.y) >= 27)
+    assert.ok(Math.abs(shown[i].label.x - shown[j].label.x) >= fleetOverview.markerSize.width ||
+      Math.abs(shown[i].label.y - shown[j].label.y) >= fleetOverview.markerSize.height)
+  }
+  for (const width of [280, 320, 390, 800]) {
+    const center = fleetOverview.markerLabels(rows, view, width, 300, 'sim-007')[0]
+    assert.equal(center.row.id, 'sim-007')
+    assert.deepEqual(center.position, { x: width / 2, y: 150 })
+    assert.ok(center.label.x >= 0 && center.label.x + fleetOverview.markerSize.width <= width)
+    assert.ok(Math.abs(center.label.x + fleetOverview.markerSize.width / 2 - center.position.x) >= fleetOverview.markerSize.width / 2 + 20 ||
+      Math.abs(center.label.y + fleetOverview.markerSize.height / 2 - center.position.y) >= fleetOverview.markerSize.height / 2 + 20)
   }
 })
 
@@ -936,7 +945,7 @@ test('Data preview renders Monitor and task panels with every mutation disabled 
         export const render = (mode) => renderToStaticMarkup(<MockFleetProvider><Panel vehicleId="car-test" preview mode={mode} /></MockFleetProvider>);`,
       resolveDir: process.cwd(), loader: 'tsx',
     },
-    bundle: true, format: 'cjs', platform: 'node', write: false,
+    bundle: true, format: 'cjs', platform: 'node', write: false, jsx: 'automatic',
   })
   const module = { exports: {} }
   new Function('require', 'module', 'exports', outputFiles[0].text)(createRequire(import.meta.url), module, module.exports)
