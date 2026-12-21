@@ -1,6 +1,7 @@
 import { CAMERA_TIMING } from './control-timing'
 
 export interface CameraFeedTrack {
+  readonly sid?: string
   lookupFrameMetadata?(frame: {rtpTimestamp: number}): {userData?: Uint8Array} | undefined
   getRTCStatsReport?(): Promise<RTCStatsReport | undefined>
   attach(element: HTMLVideoElement): HTMLMediaElement
@@ -18,7 +19,7 @@ export interface CameraFrameStats {
 export interface CameraFeedOptions {
   requireFrameCallback?: boolean
   maxResidenceMs?: number
-  onPresented?: (count: number | undefined) => void
+  onPresented?: (count: number | undefined, metadata?: VideoFrameCallbackMetadata) => void
   onFrame?: (rtpTimestamp?: number) => void
   onStats?: (stats: CameraFrameStats) => void
 }
@@ -81,7 +82,7 @@ export function bindCameraFeed(track: CameraFeedTrack, video: HTMLVideoElement,
   const frame = (now?: number, metadata?: VideoFrameCallbackMetadata) => {
     if (stopped) return
     const callbackNow = typeof now === 'number' && Number.isFinite(now) ? now : performance.now()
-    options?.onPresented?.(metadata?.presentedFrames)
+    options?.onPresented?.(metadata?.presentedFrames, metadata)
     let progressed = true
     if (metadata) {
       if (typeof metadata.rtpTimestamp === 'number') {

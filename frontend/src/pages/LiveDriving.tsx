@@ -6,6 +6,7 @@ import { type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { visibleCameras, type DrivingCamera } from '../lib/camera-view'
 import { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import { DebugSection, TelemetryDebug } from '../features/layout/DebugView'
+import { useDashboardTrace, TraceControls, ClientVideoStats } from '../components/CameraDebug'
 import ThreeCameraView from './ThreeCameraView'
 import type { CameraInstruments, CameraState, ControlReadings } from '../lib/camera-state'
 import { useCameraInstruments } from '../hooks/use-camera-instruments'
@@ -37,6 +38,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
 }) {
   const diagnostics = useRef(new TeleopDiagnosticsBuffer())
   const cameras = useDrivingCameras(vehicleId, bearer, true, diagnostics.current)
+  const trace = useDashboardTrace(vehicleId, bearer, cameras)
   const [busy, setBusy] = useState(false)
   const [readings, setReadings] = useState<ControlReadings>({ validUntilMs: 0 })
   const instruments = useCameraInstruments({
@@ -55,9 +57,9 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
   const onBusy = useCallback((value: boolean) => { setBusy(value); onBusyChange(value) }, [onBusyChange])
   const onIntent = useCallback(() => {}, [])
   const trackChanged = useCallback((camera: DrivingCamera, live: boolean, track?: CameraFeedTrack) => {
-    if (!live) bench.invalidate(track)
+    if (!live) { trace.clearFrame(camera); bench.invalidate(track) }
     reportFrame(camera, live, track)
-  }, [bench.invalidate, reportFrame])
+  }, [bench.invalidate, reportFrame, trace])
   useEffect(() => {
     const warn = (event: BeforeUnloadEvent) => {
       if (busy) { event.preventDefault(); event.returnValue = '' }
@@ -76,15 +78,20 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
         latency={observeOnly ? undefined : { camera: bench.latency, control: drivingEnabled ? readings.messageLatency : undefined }}
         tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled}
         onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onSample={drivingEnabled ? bench.sample : undefined}
-        onPresented={bench.present} />}
+        onPresented={(name, track, count, metadata, visible) => {
+          bench.present(name, track, count)
+          trace.frame(name, track, metadata, visible)
+        }} />}
       controlPanel={drivingEnabled
-      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onReadingsChange={setReadings} onIntent={onIntent} diagnostics={diagnostics.current} />
+      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onReadingsChange={setReadings} onIntent={onIntent} diagnostics={diagnostics.current} trace={trace} />
       : <div className="observation-only">
           <button type="button" disabled aria-describedby="control-denied-reason"
             className="rounded border border-slate-700 px-3 py-2 opacity-40">申请控制权</button>
           <p id="control-denied-reason">{controlDenied ? '无此车辆的驾驶权限'
             : observeOnly ? '当前角色无驾驶权限' : '源视频新鲜度尚未验证，仅可监看'}</p>
         </div>} />
+    <ClientVideoStats tracks={cameras.tracks} />
+    <TraceControls trace={trace} viewing={cameras.connected ? cameras.viewingSession : ''} />
     <DebugSection title="近期链路日志">
       <DiagnosticLog buffer={diagnostics.current} />
     </DebugSection>
@@ -108,6 +115,7 @@ function MonitorCameraFeed({ readings, bearer, onState, onStop }: {
 }) {
   const { row } = readings
   const cameras = useDrivingCameras(row.id, bearer, true)
+  const trace = useDashboardTrace(row.id, bearer, cameras)
   // Keep the viewing lease scoped to the mounted realtime tab.
   useEffect(() => { onState(cameras.cameraState) }, [cameras.cameraState, onState])
   useEffect(() => () => onState(undefined), [onState])
@@ -119,7 +127,13 @@ function MonitorCameraFeed({ readings, bearer, onState, onStop }: {
     </div>
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}
     <ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={row.id} readings={readings}
-      tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={reportFrame} onProgress={reportProgress} />
+      tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={(name, live, track) => {
+        if (!live) trace.clearFrame(name)
+        reportFrame(name, live, track)
+      }} onProgress={reportProgress}
+      onPresented={(name, track, _, metadata, visible) => trace.frame(name, track, metadata, visible)} />
+    <ClientVideoStats tracks={cameras.tracks} />
+    <TraceControls trace={trace} viewing={cameras.connected ? cameras.viewingSession : ''} />
   </div>
 }
 
@@ -166,10 +180,10 @@ export function AuthorizedVehicleContent({ section, selected = '', onSelect, onM
     <TelemetryDebug entries={vehicles.entries} />
     {vehicles.error && <p role="alert" className="text-red-300">{vehicles.error}</p>}
     {section === 'monitor' && selectedAuthorized && auth.accessToken && entry
-      ? <AuthorizedMonitorDetail key={`${auth.organizationId}:${selected}`} entry={entry} directoryFailed={vehicles.requestFailed}
+      ? <AuthorizedMonitorDetail key={JSON.stringify([auth.organizationId, auth.operator?.Name, selected])} entry={entry} directoryFailed={vehicles.requestFailed}
         bearer={auth.accessToken} onBack={close} onDrive={() => onDrive?.(selected)} onAlerts={() => onAlerts(selected)} />
       : selectedAuthorized && section === 'drive' && auth.accessToken && (row ?? retainedRow.current)
-      ? <LiveWorkbench key={`${auth.organizationId}:${selected}`} vehicleId={selected} bearer={auth.accessToken} onBusyChange={auth.setControlBusy}
+      ? <LiveWorkbench key={JSON.stringify([auth.organizationId, auth.operator?.Name, selected])} vehicleId={selected} bearer={auth.accessToken} onBusyChange={auth.setControlBusy}
         onClose={close} observeOnly={observeOnly} entry={vehicles.requestFailed ? undefined : entry} row={(row ?? retainedRow.current)!} onMonitor={() => onMonitor(selected)}
         controlDenied={section === 'drive' && organization?.role === 'remote_operator' && !controlGranted} />
       : <section className="space-y-3">

@@ -8,6 +8,7 @@ import { CONTROL_TIMING } from '../lib/control-timing'
 import type { ControlCommand } from '../lib/control-protocol'
 import { displayChassisDeadline, type ControlReadings } from '../lib/camera-state'
 import { readPedals, type PedalReadings } from '../lib/vehicle-telemetry'
+import type { DashboardTrace } from '../lib/dashboard-trace'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import {
   ControlInput, GamepadInput, bindGamepadInput, bindKeyboardInput,
@@ -37,6 +38,7 @@ type DrivingControlProps = {
   onBusyChange: (busy: boolean) => void
   onIntent: (vehicleId: string, command?: ControlCommand) => void
   onReadingsChange: (readings: ControlReadings) => void
+  trace?: DashboardTrace
   diagnostics?: TeleopDiagnosticsBuffer
 }
 
@@ -60,7 +62,7 @@ export function DrivingControlPanel(props: DrivingControlProps) {
   return <ConfiguredControlPanel {...props} layouts={layouts} />
 }
 
-function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, layouts }: DrivingControlProps & { layouts: GamepadLayouts }) {
+function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, trace, layouts }: DrivingControlProps & { layouts: GamepadLayouts }) {
   const v2GamepadMapping = layouts[0].mapping
   const controller = useRef<ControlSessionClient | undefined>(undefined)
   const sessionButton = useRef<HTMLButtonElement>(null)
@@ -352,7 +354,7 @@ function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, re
           destinationIdentities: [`vehicle-${vehicleId}`] })
       },
       disconnect: async () => { await room.disconnect() },
-    }, changed, undefined, verifyVideo)
+    }, changed, undefined, verifyVideo, trace)
     next.setMediaReady(mediaReady.current)
     controller.current = next
     room.on(RoomEvent.DataReceived, (body, participant, kind, topic) => {

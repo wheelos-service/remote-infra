@@ -33,6 +33,8 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/camera-state.ts', out: 'camera-state' },
     { in: 'src/lib/fleet-map.ts', out: 'fleet-map' },
     { in: 'src/lib/mock-fleet.ts', out: 'mock-fleet' },
+    { in: 'src/lib/dashboard-trace.ts', out: 'dashboard-trace' },
+    { in: 'src/lib/client-video-stats.ts', out: 'client-video-stats' },
     { in: 'src/lib/teleop-config.ts', out: 'teleop-config' },
     { in: 'src/lib/dashboard-data.ts', out: 'dashboard-data' },
     { in: 'src/lib/fleet-overview.ts', out: 'fleet-overview' },
@@ -1426,12 +1428,12 @@ test('camera hook separates transport and fresh frames and ignores old Room even
                 this.observer = this.options.createObserver('token', {
                   current: () => h.current,
                   reconnecting: () => { if (h.current) { this.connected = false; this.options.onRecovering() } },
-                  reconnected: () => { if (h.current) { this.connected = true; this.options.onConnected() } },
+                  reconnected: () => { if (h.current) { this.connected = true; this.options.onConnected('viewing-session') } },
                   disconnected: terminal => { h.terminal = terminal },
                 })
                 await this.observer.connect()
                 this.connected = true
-                this.options.onConnected()
+                this.options.onConnected('viewing-session')
               }
               frameRendered() { globalThis.__videoHookHarness.progress = (globalThis.__videoHookHarness.progress || 0) + 1 }
               stop() {}
@@ -1449,6 +1451,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     await new Promise(resolve => setImmediate(resolve))
     const room = harness.rooms[0]
     assert.equal(harness.states[3], true)
+    assert.equal(harness.states[9], 'viewing-session')
     const state = mockFleet.createMockFleet(demoMap, 0, Date.now(), 0).entries[0].state
     state.vehicle_id = 'car-test'
     const body = new TextEncoder().encode(JSON.stringify({ type: 'vehicle.state', schema_version: 2, telemetry: state }))
@@ -4149,4 +4152,140 @@ test('runtime layouts inherit axes and reject invalid or conflicting bindings', 
   config.profiles.at(-1).mapping = {}
   config.profiles.at(-1).id = config.default.id
   assert.throws(() => parse(config))
+})
+
+test('trace records callback identity, bounded queue loss and only displayed frame references on dispatch', async () => {
+  const { DashboardTrace } = await loadBundle('dashboard-trace')
+  const originalFetch = globalThis.fetch
+  const batches = []
+  const status = {trace_id: 'test-trace', gateway_ms: Date.now(), start_ms: Date.now(), coverage: {}}
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/browser')) batches.push(await new Response(init.body.stream().pipeThrough(new DecompressionStream('gzip'))).json())
+    return Response.json(status)
+  }
+  const trace = new DashboardTrace('car-test', 'test', () => {})
+  try {
+    trace.frame('front', {sid: 'TR_old'}, {rtpTimestamp: 55})
+    await trace.start('viewing')
+    await trace.flush()
+    const track = {sid: 'TR_new'}
+    trace.frame('left', track, {rtpTimestamp: 0xffffffff})
+    trace.frame('left', track, {rtpTimestamp: 0})
+    trace.frame('right', {sid: 'TR_right'}, {})
+    trace.control({stage:'command.dispatched',session_id:'session',revision:1,sequence:2})
+    for (let i=0;i<1040;i++) trace.frame('right', track, {})
+    await trace.flush()
+    const batch = batches.at(-1)
+    assert.equal(batch.events.length, 200)
+    assert.equal(batch.drops, 20)
+    assert.equal(batch.events[0].track_sid, 'TR_new')
+    assert.equal(batch.events[1].subscriber_rtp, 0)
+    assert.equal(batch.events[1].generation, batch.events[0].generation)
+    assert.notEqual(batch.events[2].generation, batch.events[1].generation)
+    assert.equal(batch.events[2].subscriber_rtp, undefined)
+    assert.deepEqual(batch.events[3].displayed_frames, {left:2, right:3})
+    // A lost HTTP response can leave the accepted batch pending locally.
+    let first = true
+    globalThis.fetch = async (_url, init) => {
+      batches.push(await new Response(init.body.stream().pipeThrough(new DecompressionStream('gzip'))).json())
+      if (first) { first = false; throw new Error('response lost') }
+      return Response.json(status)
+    }
+    await trace.flush()
+    await trace.flush()
+    assert.deepEqual(batches.at(-2), batches.at(-1))
+  } finally { trace.dispose(); globalThis.fetch = originalFetch }
+})
+
+test('a slow stopped-trace transfer is shared, retryable and retained until disposal', async () => {
+  const { DashboardTrace } = await loadBundle('dashboard-trace')
+  const originalFetch = globalThis.fetch
+  const trace = new DashboardTrace('car-test', 'fixture', () => {})
+  trace.status = {trace_id: 'test-id', stop_ms: 2}
+  let requests = 0
+  const payload = '{"version":1,"events":[]}'
+  globalThis.fetch = async (_url, init) => {
+    requests++
+    if (requests === 1) return new Response(null, {status: 503})
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 4200)
+      init.signal.addEventListener('abort', () => { clearTimeout(timer); reject(init.signal.reason) }, {once: true})
+    })
+    return new Response(payload, {headers: {'Content-Type': 'application/json'}})
+  }
+  try {
+    await trace.collect()
+    assert.match(trace.error, /503/)
+    assert.equal(trace.file, undefined)
+    const retry = trace.collect()
+    assert.equal(trace.preparingFile, true)
+    await trace.collect()
+    await retry
+    assert.equal(requests, 2)
+    assert.equal(trace.error, '')
+    assert.equal(trace.file.name, 'teleop-trace-car-test-test-id.json')
+    const url = trace.file.url
+    assert.equal(await (await originalFetch(url)).text(), payload)
+    await trace.collect()
+    assert.equal(requests, 2)
+    trace.dispose()
+    await assert.rejects(originalFetch(url))
+  } finally { globalThis.fetch = originalFetch; trace.dispose() }
+})
+
+test('client video uses actual receiver deltas, reports changes and resets on SSRC switches or counter resets', async () => {
+  const { videoSample, formatBitrate } = await loadBundle('client-video-stats')
+  const row = { type: 'inbound-rtp', kind: 'video', id: 'in', ssrc: 1, timestamp: 500, bytesReceived: 1200,
+    frameWidth: 1920, frameHeight: 1080 }
+  const report = (changes = {}) => new Map([
+    ['in', {...row, ...changes}],
+    ['audio', {...row, kind: 'audio'}],
+    ['out', {...row, type: 'outbound-rtp'}],
+    ['repair', {...row, codecId: 'rtx'}],
+    ['rtx', {mimeType: 'video/rtx'}],
+  ])
+  const first = videoSample(report())
+  assert.equal(formatBitrate(first.bitrate), '—')
+  assert.equal(first.resolution, '1920 × 1080')
+  const next = videoSample(report({timestamp: 1000, bytesReceived: 251200, frameWidth: 1280, frameHeight: 720}), first)
+  assert.equal(formatBitrate(next.bitrate), '4.00 Mbps')
+  assert.equal(next.resolution, '1280 × 720')
+  assert.equal(formatBitrate(videoSample(report({timestamp: 1600}), first).bitrate), '0 kbps')
+  for (const changes of [{timestamp: 500}, {timestamp: 600, ssrc: 2}, {timestamp: 700, bytesReceived: 5}]) {
+    assert.equal(videoSample(report(changes), first).bitrate, undefined)
+  }
+  assert.equal(videoSample(report({frameHeight: 0})).resolution, undefined)
+  assert.equal(videoSample(report({bytesReceived: NaN})), undefined)
+  assert.equal(videoSample(undefined), undefined)
+})
+
+test('trace caps compressed bytes and excludes inactive center cameras from dispatch references', async () => {
+  const { DashboardTrace } = await loadBundle('dashboard-trace')
+  const originalFetch = globalThis.fetch
+  const trace = new DashboardTrace('car-test', 'fixture', () => {})
+  const batches = []
+  globalThis.fetch = async (url, init) => {
+    if (url.endsWith('/browser')) {
+      assert.equal(init.headers['Content-Type'], 'application/gzip')
+      assert.ok(init.body.size <= 4096)
+      batches.push(await new Response(init.body.stream().pipeThrough(new DecompressionStream('gzip'))).json())
+    }
+    return Response.json({trace_id: 'test', gateway_ms: Date.now(), coverage: {}})
+  }
+  try {
+    await trace.start('viewer')
+    await trace.flush()
+    trace.frame('center', {sid: 'TR_center'}, {})
+    trace.frame('rear-center', {sid: 'TR_rear'}, {}, false)
+    trace.control({stage: 'command.dispatched', session_id: 'session', sequence: 1, revision: 1})
+    trace.frame('rear-center', {sid: 'TR_rear'}, {}, true)
+    trace.control({stage: 'command.dispatched', session_id: 'session', sequence: 2, revision: 1})
+    for (let i = 0; i < 195; i++) trace.frame('left', {sid: 'TR_' + webcrypto.randomUUID()}, {rtpTimestamp: i})
+    await trace.flush()
+    const batch = batches.at(-1)
+    assert.deepEqual(batch.events[2].displayed_frames, {center: 1})
+    assert.deepEqual(batch.events[4].displayed_frames, {'rear-center': 3})
+    assert.ok(batch.drops > 0)
+    assert.equal(batch.events.length + batch.drops, 200)
+  } finally { trace.dispose(); globalThis.fetch = originalFetch }
 })

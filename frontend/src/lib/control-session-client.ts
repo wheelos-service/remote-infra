@@ -1,3 +1,4 @@
+import type { DashboardTrace } from './dashboard-trace'
 import { z } from 'zod'
 import { CONTROL_TIMING, TELEMETRY_TIMING, resolveControlTiming, type ResolvedControlTiming } from './control-timing'
 import { controlSafetyDecision } from './control-safety'
@@ -142,6 +143,7 @@ export class ControlSessionClient {
     private readonly changed: () => void,
     private readonly request: typeof fetch = (input, init) => fetch(input, init),
     private readonly verifyVideo?: () => boolean,
+    private readonly dashboardTrace?: DashboardTrace,
   ) {}
 
   // Bounded, local diagnostics only. Never include credentials, signed bodies,
@@ -310,6 +312,7 @@ export class ControlSessionClient {
           data.session.sender_identity !== `control-${data.session.session_id}` || !data.token) {
         throw new Error('Control session binding mismatch')
       }
+      this.dashboardTrace?.bind(data.session.session_id, this.instanceId)
       this.leaseDeadline = started + data.renew_after_ms * 2
       this.renewAt = started + data.renew_after_ms
       if (!this.canContinue()) return
@@ -371,6 +374,7 @@ export class ControlSessionClient {
       return
     }
     if (data.session_id !== this.session.session_id || data.vehicle_id !== this.vehicleId) return
+    this.dashboardTrace?.feedback('feedback.received', data)
     if (this.session.receiver_instance_id ? data.receiver_instance_id !== this.session.receiver_instance_id || data.simulation === true :
         data.simulation === undefined) {
       this.fail('Incompatible vehicle feedback', 'invalid_feedback')
@@ -395,6 +399,7 @@ export class ControlSessionClient {
       this.pendingCommands = this.pendingCommands.filter(command => command.sequence > data.accepted_sequence)
     }
     if (data.status === 'READY' && data.reason === 'awaiting_command_gear_v1') this.gearCapability = true
+    this.dashboardTrace?.feedback('feedback.processed', data)
     this.feedback = data
     this.lastFeedback = performance.now()
     this.record('feedback', data.accepted_sequence)
@@ -718,6 +723,7 @@ export class ControlSessionClient {
     }
     const sequence = ++this.sequence
     try {
+      this.dashboardTrace?.command('command.created', this.feedback, sequence)
       const body = await signControl(this.key, {
         version: 2, type: 'control', vehicle_id: this.vehicleId,
         session_id: this.session.session_id, client_instance_id: this.instanceId,
@@ -758,6 +764,7 @@ export class ControlSessionClient {
       }
       this.pendingCommands.push({ sequence, dispatchedAt })
       this.record('dispatch', sequence, dispatchedAt - now)
+      this.dashboardTrace?.command('command.dispatched', this.feedback, sequence)
       await this.connection.publish(new TextEncoder().encode(body))
       this.publishedIntentRevision = intentRevision
       this.publishedIntentCommand = signedCommand
@@ -871,9 +878,13 @@ export class ControlSessionClient {
 
   private async handoverConfirmed(sessionID: string): Promise<boolean> {
     const status = z.object({
-      vehicle_id: z.string(), session_id: z.string(), state: z.string(),
+      vehicle_id: z.string(), session_id: z.string(), state: z.string(), revision: z.unknown().optional(),
       vehicle_handover_confirmed: z.boolean(),
     }).parse(await this.api(`/api/vehicles/${encodeURIComponent(this.vehicleId)}/control/handover`))
+    if (this.dashboardTrace?.active && status.vehicle_id === this.vehicleId &&
+        status.session_id === sessionID && typeof status.revision === 'number' && Number.isSafeInteger(status.revision)) {
+      this.dashboardTrace.control({stage: 'handover.observed', session_id: sessionID, revision: status.revision, status: status.state})
+    }
     return status.vehicle_id === this.vehicleId && status.session_id === sessionID &&
       status.state === 'CONFIRMED' && status.vehicle_handover_confirmed
   }
@@ -882,6 +893,7 @@ export class ControlSessionClient {
     if (this.state !== 'pending' || this.releaseTask || !this.session) return false
     if (!await this.handoverConfirmed(this.session.session_id) || this.releaseTask || this.state !== 'pending') return false
     this.state = 'closed'
+    this.dashboardTrace?.unbind(this.session.session_id)
     this.cleanupError = ''
     this.changed()
     return true
@@ -912,6 +924,7 @@ export class ControlSessionClient {
       while (performance.now() < until) {
         if (await this.handoverConfirmed(session.session_id)) {
           this.state = 'closed'
+          this.dashboardTrace?.unbind(session.session_id)
           this.cleanupError = disconnectCleanupError
           this.changed()
           return

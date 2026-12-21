@@ -1,0 +1,15 @@
+diff --git a/modules/teleop/src/cyber/cyber_adapter.cc b/modules/teleop/src/cyber/cyber_adapter.cc
+index b37fefacd6..f814667dc4 100644
+--- a/modules/teleop/src/cyber/cyber_adapter.cc
++++ b/modules/teleop/src/cyber/cyber_adapter.cc
+@@ -534,6 +534,10 @@ void CyberControlPublisher::Publish(const Json::Value &feedback) {
+     if (WriteCommand(reset, "guardian_reset")) {
+       takeover_requested_ = false;
+       requested_gear_.reset();
++      if (TraceReporter::Active())
++        TraceReporter::Control(feedback["vehicle_id"].asString(),
++                               "command.cyber_published", feedback, -1,
++                               accepted_seq);
+     }
+     return;
+   }

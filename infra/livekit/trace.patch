@@ -1,0 +1,174 @@
+diff --git a/pkg/rtc/mediatrack.go b/pkg/rtc/mediatrack.go
+index 895216f..900c020 100644
+--- a/pkg/rtc/mediatrack.go
++++ b/pkg/rtc/mediatrack.go
+@@ -413,6 +413,7 @@ func (t *MediaTrack) AddReceiver(receiver *webrtc.RTPReceiver, track sfu.TrackRe
+ 			LoggerWithCodecMime(t.params.Logger, mimeType),
+ 			t.params.OnRTCP,
+ 			t.params.VideoConfig.StreamTrackerManager,
++			sfu.WithTracePublisher(string(t.params.ParticipantIdentity), ti.Name, ti.Sid),
+ 			sfu.WithPliThrottleConfig(t.params.PLIThrottleConfig),
+ 			sfu.WithAudioConfig(t.params.AudioConfig),
+ 			sfu.WithLoadBalanceThreshold(t.getReceiverLBThreshold()),
+diff --git a/pkg/rtc/room.go b/pkg/rtc/room.go
+index fa933a6..5fce225 100644
+--- a/pkg/rtc/room.go
++++ b/pkg/rtc/room.go
+@@ -46,6 +46,7 @@ import (
+ 	"github.com/livekit/livekit-server/pkg/sfu/connectionquality"
+ 	"github.com/livekit/livekit-server/pkg/telemetry"
+ 	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
++	"github.com/livekit/livekit-server/pkg/teleoptrace"
+ 	sutils "github.com/livekit/livekit-server/pkg/utils"
+ 	"github.com/livekit/protocol/datatrack"
+ )
+@@ -2130,6 +2131,9 @@ func BroadcastDataPacketForRoom(
+ 	dp *livekit.DataPacket,
+ 	logger logger.Logger,
+ ) {
++	if source != nil && dp.GetUser() != nil && teleoptrace.Enabled() {
++		teleoptrace.Data(string(r.Name()), string(source.Identity()), "", dp.GetUser().GetTopic(), dp.GetUser().Payload, false)
++	}
+ 	dp.Kind = kind // backward compatibility
+ 	dest := dp.GetUser().GetDestinationSids()
+ 	if u := dp.GetUser(); u != nil {
+@@ -2182,7 +2186,10 @@ func BroadcastDataPacketForRoom(
+ 	}
+ 
+ 	utils.ParallelExec(destParticipants, dataForwardLoadBalanceThreshold, 1, func(op types.LocalParticipant) {
+-		op.SendDataMessage(kind, dpData, livekit.ParticipantID(dp.GetParticipantSid()), dp.GetSequence())
++		err := op.SendDataMessage(kind, dpData, livekit.ParticipantID(dp.GetParticipantSid()), dp.GetSequence())
++		if err == nil && source != nil && dp.GetUser() != nil && teleoptrace.Enabled() {
++			teleoptrace.Data(string(r.Name()), string(source.Identity()), string(op.Identity()), dp.GetUser().GetTopic(), dp.GetUser().Payload, true)
++		}
+ 	})
+ }
+ 
+diff --git a/pkg/rtc/subscribedtrack.go b/pkg/rtc/subscribedtrack.go
+index 223eecc..888ad8c 100644
+--- a/pkg/rtc/subscribedtrack.go
++++ b/pkg/rtc/subscribedtrack.go
+@@ -140,6 +140,10 @@ func NewSubscribedTrack(params SubscribedTrackParams) (*SubscribedTrack, error)
+ 	// Strip packet trailer if track has packet trailer but subscriber does not have cap
+ 	stripPacketTrailer := params.MediaTrack.HasPacketTrailer() && !subSupportsPacketTrailer
+ 	downTrack, err := sfu.NewDownTrack(sfu.DownTrackParams{
++		TracePublisher:     string(params.MediaTrack.PublisherIdentity()),
++		TraceSubscriber:    string(params.Subscriber.Identity()),
++		TraceName:          params.MediaTrack.Name(),
++		TraceTrack:         string(params.MediaTrack.ID()),
+ 		Codecs:             codecs,
+ 		BindableCodecs:     params.WrappedReceiver.BindableCodecs(),
+ 		IsEncrypted:        isEncrypted,
+diff --git a/pkg/sfu/downtrack.go b/pkg/sfu/downtrack.go
+index b77616d..4ef4588 100644
+--- a/pkg/sfu/downtrack.go
++++ b/pkg/sfu/downtrack.go
+@@ -51,6 +51,7 @@ import (
+ 	"github.com/livekit/livekit-server/pkg/sfu/rtpstats"
+ 	"github.com/livekit/livekit-server/pkg/sfu/utils"
+ 	"github.com/livekit/livekit-server/pkg/telemetry/prometheus"
++	"github.com/livekit/livekit-server/pkg/teleoptrace"
+ )
+ 
+ // -------------------------------------------------------------------
+@@ -231,6 +232,8 @@ var _ TrackSender = (*DownTrack)(nil)
+ type ReceiverReportListener func(dt *DownTrack, report *rtcp.ReceiverReport)
+ 
+ type DownTrackParams struct {
++	TracePublisher, TraceSubscriber, TraceName, TraceTrack string
++
+ 	Codecs                         []webrtc.RTPCodecParameters
+ 	BindableCodecs                 []webrtc.RTPCodecParameters // subset of Codecs that Bind can pick, all of Codecs if empty
+ 	IsEncrypted                    bool
+@@ -1200,6 +1203,12 @@ func (d *DownTrack) WriteRTP(extPkt *buffer.ExtPacket, layer int32) int32 {
+ 		0,
+ 		extPkt.IsOutOfOrder,
+ 	)
++	if hdr.Marker && teleoptrace.Enabled() {
++		generation, ssrc, source, target := extPkt.StreamGeneration, extPkt.Packet.SSRC, extPkt.Packet.Timestamp, hdr.Timestamp
++		pacerPacket.TraceSent = func() {
++			teleoptrace.Frame(d.params.TracePublisher, d.params.TraceSubscriber, d.params.TraceName, d.params.TraceTrack, generation, ssrc, source, &target, nil)
++		}
++	}
+ 	d.pacer.Enqueue(pacerPacket)
+ 
+ 	if extPkt.IsKeyFrame {
+diff --git a/pkg/sfu/pacer/base.go b/pkg/sfu/pacer/base.go
+index b93362a..6b5dfaf 100644
+--- a/pkg/sfu/pacer/base.go
++++ b/pkg/sfu/pacer/base.go
+@@ -89,6 +89,9 @@ func (b *Base) SendPacket(p *Packet) (int, error) {
+ 		return 0, err
+ 	}
+ 
++	if written > 0 && p.TraceSent != nil {
++		p.TraceSent()
++	}
+ 	return written, nil
+ }
+ 
+diff --git a/pkg/sfu/pacer/pacer.go b/pkg/sfu/pacer/pacer.go
+index d5460b1..09eb2e1 100644
+--- a/pkg/sfu/pacer/pacer.go
++++ b/pkg/sfu/pacer/pacer.go
+@@ -47,6 +47,7 @@ const (
+ const maxHeldExtensionSize = max(dd.MaxInlineExtensionSize, act.MaxSize)
+ 
+ type Packet struct {
++	TraceSent          func()
+ 	Header             *rtp.Header
+ 	HeaderPool         *sync.Pool
+ 	HeaderSize         int
+diff --git a/pkg/sfu/receiver.go b/pkg/sfu/receiver.go
+index 4b9dd50..696b7fc 100644
+--- a/pkg/sfu/receiver.go
++++ b/pkg/sfu/receiver.go
+@@ -59,6 +59,16 @@ func WithPliThrottleConfig(pliThrottleConfig PLIThrottleConfig) ReceiverOpts {
+ 	}
+ }
+ 
++// WithTracePublisher identifies the inbound track in a dashboard recording.
++func WithTracePublisher(identity, name, sid string) ReceiverOpts {
++	return func(w *WebRTCReceiver) *WebRTCReceiver {
++		w.tracePublisher = identity
++		w.traceName = name
++		w.traceTrack = sid
++		return w
++	}
++}
++
+ // WithAudioConfig sets up parameters for active speaker detection
+ func WithAudioConfig(audioConfig AudioConfig) ReceiverOpts {
+ 	return func(w *WebRTCReceiver) *WebRTCReceiver {
+diff --git a/pkg/sfu/receiver_base.go b/pkg/sfu/receiver_base.go
+index 5112175..a457740 100644
+--- a/pkg/sfu/receiver_base.go
++++ b/pkg/sfu/receiver_base.go
+@@ -40,6 +40,7 @@ import (
+ 	"github.com/livekit/livekit-server/pkg/sfu/rtpstats"
+ 	"github.com/livekit/livekit-server/pkg/sfu/streamtracker"
+ 	sfuutils "github.com/livekit/livekit-server/pkg/sfu/utils"
++	"github.com/livekit/livekit-server/pkg/teleoptrace"
+ )
+ 
+ var (
+@@ -117,7 +118,8 @@ type ReceiverBaseParams struct {
+ }
+ 
+ type ReceiverBase struct {
+-	params ReceiverBaseParams
++	tracePublisher, traceName, traceTrack string
++	params                                ReceiverBaseParams
+ 
+ 	pliThrottleConfig               PLIThrottleConfig
+ 	audioConfig                     AudioConfig
+@@ -956,6 +958,9 @@ func (r *ReceiverBase) forwardRTP(
+ 			continue
+ 		}
+ 		dequeuedAt := mono.UnixNano()
++		if extPkt.Packet.Marker && teleoptrace.Enabled() {
++			teleoptrace.Frame(r.tracePublisher, "", r.traceName, r.traceTrack, extPkt.StreamGeneration, extPkt.Packet.SSRC, extPkt.Packet.Timestamp, nil, extPkt.Packet.Payload)
++		}
+ 
+ 		if extPkt.Packet.PayloadType != uint8(r.params.Codec.PayloadType) {
+ 			// drop packets as we don't support codec fallback directly

@@ -26,6 +26,7 @@ export function useDrivingCameras(
   const [error, setError] = useState('')
   const [playbackEpoch, setPlaybackEpoch] = useState<number>()
   const [cameraState, setCameraState] = useState<CameraState>()
+  const [viewingSession, setViewingSession] = useState('')
   const playbackRef = useRef<{
     onFrame: (camera: DrivingCamera, live: boolean, track: CameraFeedTrack) => void
     onProgress: (camera: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
@@ -277,8 +278,9 @@ export function useDrivingCameras(
         setRecovering(true)
         setSignalRecovering(false)
       } : undefined,
-      onConnected: () => {
+      onConnected: session => {
         if (disposed) return
+        setViewingSession(session)
         transportConnected = true
         diagnostics?.record('video', 'video_connected')
         setConnected(true)
@@ -304,5 +306,5 @@ export function useDrivingCameras(
       void lifecycle.stop()
     }
   }, [vehicleId, bearer, recoverViewing, diagnostics])
-  return { tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, cameraState, reportFrame, reportProgress }
+  return { viewingSession, tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, cameraState, reportFrame, reportProgress }
 }
