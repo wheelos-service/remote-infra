@@ -225,8 +225,34 @@ async function openOperatorWorkbench(page: Page) {
   return viewing
 }
 
+async function checkLatencyPlacement(page: Page) {
+  const overlay = page.getByRole('group', { name: '相机与控制延迟（毫秒）' })
+  await expect(overlay).toBeInViewport({ ratio: 1 })
+  const overlaps = await overlay.evaluate(element => {
+    const box = element.getBoundingClientRect()
+    const video = document.querySelector('[data-camera="center"] video')!.getBoundingClientRect()
+    const conflicts = []
+    if (Array.from(element.querySelectorAll('dd')).some(item => item.scrollWidth > item.clientWidth)) {
+      conflicts.push('truncated latency')
+    }
+    if (box.top < video.top || box.right > video.right || box.bottom > video.bottom || box.left < video.left) {
+      conflicts.push('outside center video')
+    }
+    for (const selector of ['[data-camera="left"]', '[data-camera="right"]', '[data-camera="center"] .feed-header',
+      '[data-camera="center"] .frame-warning', '.hud-map', '.hud-dial', '.control-dock']) {
+      const other = document.querySelector(selector)?.getBoundingClientRect()
+      if (other && box.left < other.right && box.right > other.left && box.top < other.bottom && box.bottom > other.top) {
+        conflicts.push(selector)
+      }
+    }
+    return conflicts
+  })
+  expect(overlaps).toEqual([])
+}
+
 test('control availability and stop bar remain visible in fullscreen @a11y', async ({ page }) => {
   const viewing = await openOperatorWorkbench(page)
+  await checkLatencyPlacement(page)
   const stop = page.getByRole('button', { name: /急停（Space）/ })
   await expect(stop).toBeDisabled()
   await expect(page.getByRole('button', { name: '申请控制权' })).toBeDisabled()
@@ -265,6 +291,7 @@ test('control availability and stop bar remain visible in fullscreen @a11y', asy
     const mirror = await page.locator('[data-camera="right"] video').boundingBox()
     expect(mirror!.height).toBeGreaterThan(minMirrorHeight)
     expect(mirror!.y + mirror!.height).toBeLessThan(gauge!.y)
+    await checkLatencyPlacement(page)
     await checkWidth(page)
   }
   await page.keyboard.press('Escape')
@@ -715,7 +742,7 @@ test('control telemetry with no reported gear retains measured pedals until the 
   await expect(page.locator('.hud-speed')).toHaveText('—km/h')
 })
 
-async function openViewingRoom(page: Page, screen: 'monitor' | 'drive') {
+async function openViewingRoom(page: Page, screen: 'monitor' | 'drive' | 'operator') {
   await installTestRoom(page, 'src/main.tsx')
   const now = Date.now()
   const sample = { age_ms: 0, source_timestamp_ms: now, source_sequence: 1 }
@@ -728,7 +755,7 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive') {
   await page.clock.install({ time: new Date(now) })
   await page.clock.pauseAt(new Date(now + 2000))
   await page.route('**/api/vehicles/test-one/data', route => route.fulfill({ status: 503 }))
-  await signIn(page, 'viewer', {
+  await signIn(page, screen === 'operator' ? 'remote_operator' : 'viewer', {
     vehicle_id: 'test-one', name: '测试车辆', state: directory, server_time_ms: now, received_at_ms: now,
     online: true, control: { status: 'free', is_self: false },
   })
@@ -737,7 +764,7 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive') {
     server_time_ms: now, expires_at_ms: now + 30_000, renew_after_ms: 10_000,
   } }))
   await page.route('**/api/vehicles/test-one/viewing/*/release', route => route.fulfill({ status: 204 }))
-  if (screen === 'drive') {
+  if (screen !== 'monitor') {
     await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
     await page.getByRole('button', { name: '进入 test-one 工作台' }).click()
     await expect(page.getByRole('button', { name: '申请控制权' })).toBeDisabled()
@@ -762,6 +789,137 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive') {
   })
   return { publish, values }
 }
+
+async function openDrivingCameras(page: Page) {
+  let sync = 0
+  await page.route('**/api/vehicles/test-one/control/bench-clock', route =>
+    route.fulfill({ json: { epoch: 12345, elapsed_ms: 10000 + 2000 * sync++, receiver_ttl_ms: 5000 } }))
+  await openViewingRoom(page, 'operator')
+  await expect(page.getByText('手柄检测与映射')).toBeAttached()
+  const overlay = page.locator('[data-camera="center"] .feed-latency')
+  await expect(overlay.locator('dt')).toHaveText(['前左', '前中', '前右', '控制'])
+  await expect(overlay.locator('dd')).toHaveText(['—', '—', '—', '—'])
+  await page.evaluate(() => {
+    for (const name of ['left', 'center', 'right']) {
+      let userData: Uint8Array
+      const track = {
+        kind: 'video',
+        lookupFrameMetadata: () => ({ userData }),
+        attach(video: HTMLVideoElement) {
+          let present: VideoFrameRequestCallback
+          let rtpTimestamp = 0
+          video.requestVideoFrameCallback = callback => { present = callback; return 1 }
+          video.addEventListener('test-frame', event => {
+            const hex = (event as CustomEvent<string>).detail
+            userData = Uint8Array.from(hex.match(/../g)!, byte => parseInt(byte, 16))
+            present(performance.now(), { rtpTimestamp: ++rtpTimestamp } as VideoFrameCallbackMetadata)
+          })
+          video.dataset.attached = 'true'
+        },
+        detach() {},
+      }
+      window.dispatchEvent(new CustomEvent('test-track', { detail: {
+        trackName: 'camera-' + name, trackSid: name, track, isMuted: false, setSubscribed() {},
+      } }))
+    }
+  })
+  await expect(page.locator('video[data-attached]')).toHaveCount(3)
+  const frame = (name: string, bytes: string) => page.locator(`[data-camera="${name}"] video`).evaluate(
+    (video, detail) => video.dispatchEvent(new CustomEvent('test-frame', { detail })), bytes)
+  // Camera-bound capture stamps 9900, 9800 and 9700 ms in epoch 12345.
+  await frame('left', 'b00000303900000026ac4e53')
+  await frame('center', 'b10000303900000026489cbc')
+  await frame('right', 'b20000303900000025e40c46')
+  return { frame, overlay }
+}
+
+test('the driving overlay ages each verified camera independently and drops invalid evidence', async ({ page }) => {
+  const { frame, overlay } = await openDrivingCameras(page)
+  await page.clock.runFor(100)
+  await expect(overlay.locator('dd')).toHaveText(['202', '302', '402', '—'])
+  await frame('center', 'b10000303900000026489cbc')
+  await frame('left', 'b00000303900000027101b35')
+  await frame('right', 'b20000303900000025e40c47') // bad CRC
+  await page.clock.runFor(100)
+  await expect(overlay.locator('dd')).toHaveText(['202', '402', '—', '—'])
+  await frame('right', 'b2000030390000001f401376') // authentic but already too old
+  await page.clock.runFor(100)
+  await expect(overlay.locator('[data-latency="right"]')).toHaveAttribute('data-overdue', 'true')
+  await expect(overlay.locator('dd')).toHaveText(['302', '502', '2302超时', '—'])
+  await checkLatencyPlacement(page)
+  await frame('right', 'b200003039000000000048ff')
+  await page.clock.runFor(100)
+  await expect(overlay.locator('[data-latency="right"] dd')).toHaveText('>9999超时')
+  await page.getByRole('button', { name: '平铺三路' }).click()
+  await checkLatencyPlacement(page)
+  await page.keyboard.press('Escape')
+  await page.getByRole('button', { name: '放大中间' }).click()
+  await checkLatencyPlacement(page)
+  await page.getByRole('button', { name: '全屏查看' }).click()
+  await page.clock.runFor(1500)
+  await expect(overlay.locator('dd')).toHaveText(['—', '—', '—', '—'])
+  await expect(page.locator('[data-camera="center"] .frame-warning')).toBeVisible()
+  for (const [width, height] of [[1440, 900], [1200, 1200], [768, 1024], [320, 320]]) {
+    await page.setViewportSize({ width, height })
+    await checkLatencyPlacement(page)
+  }
+})
+
+test('control delay on camera two follows first feedback and pending ACKs without pausing at 300 ms', async ({ page }) => {
+  const { frame, overlay } = await openDrivingCameras(page)
+  const control = overlay.locator('[data-latency="control"]')
+  const session = '00000000-0000-4000-8000-000000000002'
+  const receiver = 'a'.repeat(32)
+  await page.route('**/api/vehicles/test-one/control/acquire', route => route.fulfill({ json: {
+    session: {
+      session_id: session, vehicle_id: 'test-one', protocol_version: 2, contract_version: 3,
+      receiver_instance_id: receiver, status: 'ACTIVE', client_instance_id: route.request().postDataJSON().client_instance_id,
+      sender_identity: 'control-' + session,
+    },
+    renew_after_ms: 10_000, token: 'local-fixture',
+  } }))
+  await page.keyboard.press('Escape')
+  const acquire = page.getByRole('button', { name: '申请控制权' })
+  await expect(acquire).toBeDisabled()
+  // All three frames must stay fresh throughout 1.1.4's one-second readiness window.
+  await page.clock.runFor(500)
+  await frame('left', 'b00000303900000029046a8f')
+  await frame('center', 'b100003039000000290405ca')
+  await frame('right', 'b2000030390000002904b405')
+  await page.clock.runFor(499)
+  await expect(acquire).toBeDisabled()
+  await page.clock.runFor(1)
+  await frame('left', 'b0000030390000002af8114f')
+  await frame('center', 'b1000030390000002af87e0a')
+  await frame('right', 'b2000030390000002af8cfc5')
+  await expect(acquire).toBeEnabled()
+  await acquire.click()
+  await expect(page.locator('.control-dock')).toContainText('连接中')
+  await page.clock.runFor(100)
+  await expect(control.locator('dd')).toHaveText('100')
+  await page.evaluate(({ session, receiver }) => {
+    const base = { version: 2, type: 'control.feedback', vehicle_id: 'test-one', session_id: session,
+      receiver_instance_id: receiver, revision: 1, last_rejection: '' }
+    window.addEventListener('test-control-published', event => {
+      const { sequence, command } = (event as CustomEvent).detail
+      window.dispatchEvent(new CustomEvent('test-control-feedback', { detail: {
+        ...base, accepted_sequence: sequence, command, status: 'ACCEPTED', reason: 'cyber_published',
+      } }))
+    }, { once: true })
+    window.dispatchEvent(new CustomEvent('test-control-feedback', { detail: {
+      ...base, accepted_sequence: 0, command: null, status: 'READY', reason: 'awaiting_command',
+    } }))
+  }, { session, receiver })
+  await page.clock.runFor(50)
+  await expect(page.getByTestId('control-feedback')).toHaveAttribute('data-sequence', '1')
+  await page.getByRole('button', { name: '全屏查看' }).click()
+  await page.clock.runFor(50)
+  await expect(control.locator('dd')).toHaveText('50')
+  await page.clock.runFor(300)
+  await expect(control.locator('dd')).toHaveText('350')
+  await expect(control).toHaveAttribute('data-overdue', 'false')
+  await expect(page.getByTestId('control-feedback')).toHaveAttribute('data-sequence', '1')
+})
 
 test('live position trail has a readable range and heading at both display sizes @visual', async ({ page }) => {
   const { publish } = await openViewingRoom(page, 'monitor')

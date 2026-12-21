@@ -533,6 +533,21 @@ export class ControlSessionClient {
     }
   }
 
+  // Read the 1.1.4 clocks without running the watchdog or advancing ACKs.
+  messageLatency(now: number) {
+    if (this.state !== 'ready' && !(this.state === 'connecting' && this.timer !== undefined)) return
+    const feedbackAge = now - (this.feedback ? this.lastFeedback : this.connectedAt)
+    const feedbackLimit = this.feedback ? this.timing.feedbackTimeoutMs : CONTROL_TIMING.initialFeedbackTimeoutMs
+    const sendAge = this.sending ? now - this.sendStarted : 0
+    const oldest = this.pendingCommands[0]
+    const ackAge = oldest ? now - oldest.dispatchedAt : 0
+    return {
+      ageMs: Math.max(feedbackAge, sendAge, ackAge),
+      overdue: this.rtcReconnecting ? now >= this.rtcReconnectDeadline
+        : feedbackAge > feedbackLimit || sendAge >= CONTROL_TIMING.sendBudgetMs || ackAge >= this.timing.ackBudgetMs,
+    }
+  }
+
   private checkDeadlines(now: number): boolean {
     if (now >= this.leaseDeadline) {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')

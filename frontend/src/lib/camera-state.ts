@@ -46,7 +46,13 @@ export function displayChassisDeadline(source: number | undefined, age: number |
   return remaining > 0 ? receivedAt + remaining : 0
 }
 
+export interface MessageLatency {
+  ageMs: number
+  overdue: boolean
+}
+
 export interface ControlReadings {
+  messageLatency?: (now: number) => MessageLatency | undefined
   sourceTimeMs?: number
   validUntilMs: number
   actualGear?: Gear | 'P'
