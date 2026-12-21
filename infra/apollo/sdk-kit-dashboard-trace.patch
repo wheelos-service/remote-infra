@@ -1,0 +1,210 @@
+diff --git a/auth/BUILD.bazel b/auth/BUILD.bazel
+index 80e3a10..851f22e 100644
+--- a/auth/BUILD.bazel
++++ b/auth/BUILD.bazel
+@@ -29,6 +29,7 @@ cc_library(
+     linkopts = [
+         "-lcurl",
+         "-pthread",
++        "-lz",
+     ],
+     deps = [
+         ":curl_sys",
+diff --git a/auth/auth_client.cc b/auth/auth_client.cc
+index 72ded0a..ca15e0d 100644
+--- a/auth/auth_client.cc
++++ b/auth/auth_client.cc
+@@ -199,7 +199,7 @@ HTTPResponse AuthenticatedClient::Get(const std::string &path,
+ 
+ HTTPResponse AuthenticatedClient::Post(const std::string &path,
+                                        const std::string &body,
+-                                       HTTPTimeouts timeouts) {
++                                       HTTPTimeouts timeouts, BodyType type) {
+   ValidateAPIPath(path);
+   if (config_.IsLocalSimDebug() && !LoopbackURL(config_.gateway_url)) {
+     throw std::invalid_argument(
+@@ -209,7 +209,8 @@ HTTPResponse AuthenticatedClient::Post(const std::string &path,
+     throw std::invalid_argument("device request body exceeds 64 KiB");
+   }
+   const auto token = token_provider_->GetToken();
+-  auto response = http_.Post(config_.gateway_url + path, "application/json",
++  const char *mime = type == BodyType::Gzip ? "application/gzip" : "application/json";
++  auto response = http_.Post(config_.gateway_url + path, mime,
+                              body, token, config_.allow_insecure_localhost,
+                              timeouts);
+   if (response.status == 401) {
+diff --git a/auth/include/vehicle_edge/auth_client.h b/auth/include/vehicle_edge/auth_client.h
+index d925684..7c00e9a 100644
+--- a/auth/include/vehicle_edge/auth_client.h
++++ b/auth/include/vehicle_edge/auth_client.h
+@@ -73,8 +73,9 @@ class AuthenticatedClient {
+ 
+   void AcquireToken();
+   HTTPResponse Get(const std::string &path, HTTPTimeouts timeouts = {});
++  enum class BodyType { Json, Gzip };
+   HTTPResponse Post(const std::string &path, const std::string &body,
+-                    HTTPTimeouts timeouts = {});
++                    HTTPTimeouts timeouts = {}, BodyType type = BodyType::Json);
+ 
+   const AuthConfig &config() const noexcept { return config_; }
+   const std::shared_ptr<SharedTokenProvider> &token_provider() const noexcept {
+diff --git a/auth/trace_reporter.cc b/auth/trace_reporter.cc
+index 01f853d..16a153f 100644
+--- a/auth/trace_reporter.cc
++++ b/auth/trace_reporter.cc
+@@ -1,11 +1,34 @@
+ #include "vehicle_edge/trace_reporter.h"
+ 
++#include <zlib.h>
++
+ #include <fstream>
+ #include <map>
+ #include <set>
+ 
+ namespace vehicle_edge {
+ namespace {
++// One upload per worker cycle, shared across all viewers. Never retry a
++// failed batch or send raw JSON on a slow or incompatible connection.
++constexpr size_t kMaxWireBytes = 4096;
++constexpr size_t kMaxEvents = 256;
++
++std::string CompressBatch(const std::string& json) {
++  z_stream stream{};
++  if (deflateInit2(&stream, Z_DEFAULT_COMPRESSION, Z_DEFLATED, 15 + 16, 8,
++                   Z_DEFAULT_STRATEGY) != Z_OK)
++    return {};
++  char bytes[kMaxWireBytes];
++  stream.next_out = reinterpret_cast<Bytef*>(bytes);
++  stream.avail_out = sizeof(bytes);
++  stream.next_in = reinterpret_cast<Bytef*>(const_cast<char*>(json.data()));
++  stream.avail_in = json.size();
++  const int result = deflate(&stream, Z_FINISH);
++  deflateEnd(&stream);
++  return result == Z_STREAM_END ? std::string(bytes, stream.total_out)
++                                : std::string();
++}
++
+ std::mutex queue_lock;
+ TraceReporter* current = nullptr;
+ std::atomic<bool> active{false};
+@@ -106,6 +129,8 @@ void TraceReporter::Run(const AuthConfig& cfg,
+   const std::string path = "/api/vehicles/" + vehicle_ + "/traces/";
+   Json::StreamWriterBuilder writer;
+   writer["indentation"] = "";
++  writer["precisionType"] = "decimal";
++  writer["precision"] = 3;
+   using Targets = std::map<std::string, std::set<std::string>>;
+   Targets previous;
+   std::map<std::string, uint64_t> lost;
+@@ -113,7 +138,7 @@ void TraceReporter::Run(const AuthConfig& cfg,
+   while (!stop_) {
+     try {
+       const double start = Now();
+-      auto response = http.Get(path + "vehicle/active", {500, 1500});
++      auto response = http.Get(path + "vehicle/active-gzip", {500, 1500});
+       const double end = Now();
+       if (response.status != 200)
+         throw std::runtime_error("trace discovery unavailable");
+@@ -124,6 +149,8 @@ void TraceReporter::Run(const AuthConfig& cfg,
+         if (id.size() != 36 ||
+             id.find_first_not_of("0123456789abcdef-") != std::string::npos)
+           continue;
++        // The Gateway grants only one active recording per vehicle.
++        if (!next.empty()) break;
+         auto& sessions = next[id];
+         for (const auto& session : target["sessions"])
+           sessions.insert(session.asString());
+@@ -135,48 +162,52 @@ void TraceReporter::Run(const AuthConfig& cfg,
+         active = !next.empty();
+       }
+       const auto dropped = drops_.exchange(0) + contended.exchange(0);
+-      Targets recipients = previous;
+-      for (const auto& t : next) recipients[t.first] = t.second;
+-      for (const auto& target : recipients) {
++      // Drain the old target once on stop. Do not copy buffered observations
++      // into a new recording when the operator changes.
++      for (const auto& target : previous) {
++        const auto& id = target.first;
++        const auto& sessions = next.count(id) ? next.at(id) : target.second;
+         Json::Value b;
+         b["instance"] = instance;
+         b["component"] = component_;
+         b["clock"]["local_ms"] = (start + end) / 2;
+         b["clock"]["gateway_ms"] = discovery["gateway_ms"];
+         b["clock"]["uncertainty_ms"] = (end - start) / 2 + 1;
+-        b["events"] = Json::Value(Json::arrayValue);
+-        lost[target.first] += dropped;
+-        auto send = [&] {
+-          b["batch"] = Json::UInt64(++batch);
+-          b["drops"] = Json::UInt64(lost[target.first]);
+-          try {
+-            if (http.Post(path + target.first + "/vehicle",
+-                          Json::writeString(writer, b), {500, 1500})
+-                    .status == 204)
+-              lost[target.first] = 0;
+-            else
+-              lost[target.first] += b["events"].size();
+-          } catch (...) {
+-            lost[target.first] += b["events"].size();
+-          }
+-          b["events"] = Json::Value(Json::arrayValue);
+-        };
+-        for (const auto& event : events) {
++        b["batch"] = Json::UInt64(++batch);
++        auto& rows = b["events"];
++        rows = Json::Value(Json::arrayValue);
++        for (auto& event : events) {
+           if (event.isMember("session_id") &&
+-              !target.second.count(event["session_id"].asString()))
++              !sessions.count(event["session_id"].asString()))
+             continue;
+-          b["events"].append(event);
+-          if (b["events"].size() == 128) send();
++          rows.append(std::move(event));
++        }
++        lost[id] += dropped + rows.size();
++        if (rows.size() > kMaxEvents) rows.resize(kMaxEvents);
++        std::string payload;
++        for (;;) {
++          b["drops"] = Json::UInt64(lost[id] - rows.size());
++          const auto json = Json::writeString(writer, b);
++          if (json.size() <= 128 * 1024) payload = CompressBatch(json);
++          if (!payload.empty() || rows.empty()) break;
++          rows.resize(rows.size() / 2);
++        }
++        try {
++          if (!payload.empty() &&
++              http.Post(path + id + "/vehicle", payload, {500, 1500},
++                        AuthenticatedClient::BodyType::Gzip).status == 204)
++            lost[id] = 0;
++        } catch (...) {
++          // Report lost observations with the next successful batch.
+         }
+-        send();
+-        if (!next.count(target.first)) lost.erase(target.first);
++        if (!next.count(id)) lost.erase(id);
+       }
+       previous = std::move(next);
+     } catch (...) {
+       active = false;
+     }
+     std::unique_lock<std::mutex> lock(wait_mutex_);
+-    wake_.wait_for(lock, std::chrono::milliseconds(active ? 300 : 2000),
++    wake_.wait_for(lock, std::chrono::milliseconds(active ? 800 : 2000),
+                    [&] { return stop_.load(); });
+   }
+ }
+diff --git a/livekit/media_backend.cc b/livekit/media_backend.cc
+index e084675..1586ea4 100644
+--- a/livekit/media_backend.cc
++++ b/livekit/media_backend.cc
+@@ -540,7 +540,8 @@ void SimulationFrame(const std::string& vehicle, livekit::VideoSource* source,
+     const char* camera = view < 0    ? "front"
+                          : view == 0 ? "left"
+                          : view == 1 ? "center"
+-                                     : "right";
++                         : view == 2 ? "right"
++                                     : "rear-center";
+     const auto us = std::chrono::duration_cast<std::chrono::microseconds>(
+                         generated.time_since_epoch())
+                         .count();

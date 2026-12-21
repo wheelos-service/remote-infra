@@ -49,7 +49,7 @@ function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, r
   demoPaused?: boolean
   onFrame?: (name: DrivingCamera, live: boolean, track?: CameraFeedTrack) => void
   onProgress?: (name: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
-  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number) => void
+  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number, metadata?: VideoFrameCallbackMetadata, visible?: boolean) => void
   onSample?: (name: DrivingCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
   onStats?: (name: DrivingCamera, stats: CameraFrameStats) => void
 }) {
@@ -77,7 +77,7 @@ function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, r
     }, {
       requireFrameCallback,
       maxResidenceMs: requireFrameCallback ? CAMERA_TIMING.maxResidenceMs : undefined,
-      onPresented: count => presentedRef.current?.(name, track, count),
+      onPresented: (count, metadata) => presentedRef.current?.(name, track, count, metadata, visibleRef.current),
       onFrame: rtpTimestamp => {
         if (video.current) sampleRef.current?.(name, track, video.current, rtpTimestamp)
         onProgressRef.current?.(name, track, visibleRef.current)
@@ -129,7 +129,7 @@ export default function ThreeCameraView({
   requireFrameCallback?: boolean
   onFrame?: (name: DrivingCamera, live: boolean, track?: CameraFeedTrack) => void
   onProgress?: (name: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
-  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number) => void
+  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number, metadata?: VideoFrameCallbackMetadata, visible?: boolean) => void
   onSample?: (name: DrivingCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
   onStats?: (name: DrivingCamera, stats: CameraFrameStats) => void
 }) {

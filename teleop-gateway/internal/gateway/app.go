@@ -166,6 +166,8 @@ func Run() {
 		authorizer: vehicleAuthorizer, identities: vehicleIdentities,
 	}
 	viewingAPI.register(mux)
+	stopTraceCleanup := registerTraces(mux, viewingAPI)
+	defer stopTraceCleanup()
 	NewOperationsAPI(operations, vehicleRegistry, telemetryAPI.states,
 		vehicleAuthorizer, vehicleIdentities, nil).register(mux)
 	(&DataAPI{store: operations, registry: vehicleRegistry, authorizer: vehicleAuthorizer,

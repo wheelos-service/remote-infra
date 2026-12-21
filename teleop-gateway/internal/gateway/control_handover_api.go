@@ -34,6 +34,7 @@ func handleGetHandover(w http.ResponseWriter, r *http.Request) {
 }
 
 func handleAcknowledgeHandover(w http.ResponseWriter, r *http.Request) {
+	received := traceNow()
 	claims := r.Context().Value("user").(*UserClaims)
 	vehicleID := r.PathValue("vehicle_id")
 	if !vehicleSelfMatches(claims, vehicleID, vehicleIdentities) {
@@ -71,6 +72,14 @@ func handleAcknowledgeHandover(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	err = controlLeases.reportReceiverHandover(r.Context(), vehicleID, ack.SessionID, ack.Revision, ack.VehicleHandoverConfirmed, instance)
+	outcome := "PENDING"
+	if err != nil {
+		outcome = "REJECTED"
+	} else if ack.VehicleHandoverConfirmed {
+		outcome = "CONFIRMED"
+	}
+	dashboardTraces.handover(vehicleID, ack.SessionID, instance, ack.Revision, received, traceNow(), outcome)
+
 	if err != nil {
 		writeControlSessionError(w, err)
 		return
