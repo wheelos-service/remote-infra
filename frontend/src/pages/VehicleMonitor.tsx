@@ -112,7 +112,7 @@ export function VehicleMonitorDetail({ row, entry, data, group, onBack, onDrive,
       <div className="monitor-feeds">
         <section className="pane flex flex-col overflow-hidden">
           <header className="pane-header flex-wrap">
-            <h2><Camera size={18} aria-hidden="true" />前视相机</h2>
+            <h2><Camera size={18} aria-hidden="true" />车载相机</h2>
             <button type="button" onClick={onDrive} className="action primary">进入远程驾驶<ArrowUpRight size={16} aria-hidden="true" /></button>
           </header>
           <div className="monitor-video">

@@ -8,7 +8,8 @@ import { overviewVehicle } from '../src/lib/fleet-overview'
 import { createMockFleet } from '../src/lib/mock-fleet'
 import type { ControlReadings } from '../src/lib/camera-state'
 import { DrivingControlPanel } from '../src/pages/DrivingControlPanel'
-import ThreeCameraView, { type FrontCamera } from '../src/pages/ThreeCameraView'
+import type { DrivingCamera } from '../src/lib/camera-view'
+import ThreeCameraView from '../src/pages/ThreeCameraView'
 
 const course: FleetMap = {
   schema_version: 1, id: 'test', version: '1', frame_id: 'map:test', units: 'meters', bounds: [0, 0, 100, 100],
@@ -20,7 +21,7 @@ const params = new URLSearchParams(location.search)
 const pedals = params.has('braking') ? { throttle: 0, brake: 72 } : { throttle: 64, brake: 0 }
 
 // Contrasting backgrounds and two converging lines make cropping and mirroring visible.
-function paint(context: CanvasRenderingContext2D, name: FrontCamera) {
+function paint(context: CanvasRenderingContext2D, name: DrivingCamera) {
   const x = name === 'left' ? 900 : name === 'right' ? 60 : 480
   context.fillStyle = '#dbe5ed'
   context.fillRect(0, 0, 960, 270)
@@ -35,7 +36,7 @@ function paint(context: CanvasRenderingContext2D, name: FrontCamera) {
   context.stroke()
 }
 
-function videoTrack(name: FrontCamera): CameraFeedTrack {
+function videoTrack(name: DrivingCamera): CameraFeedTrack {
   let timer: number
   let attaches = 0
   const canvas = document.createElement('canvas')
@@ -59,24 +60,31 @@ function videoTrack(name: FrontCamera): CameraFeedTrack {
 }
 
 const tracks = params.has('single') ? { front: videoTrack('front') }
-  : { left: videoTrack('left'), center: videoTrack('center'), right: videoTrack('right') }
+  : { left: videoTrack('left'), center: videoTrack('center'), right: videoTrack('right'),
+      'rear-center': params.has('four') ? videoTrack('rear-center') : undefined }
 
 const ignore = () => {}
 
 function Fixture() {
-  const [frames, setFrames] = useState<Partial<Record<FrontCamera, CameraFeedTrack>>>({})
+  const [frames, setFrames] = useState<Partial<Record<DrivingCamera, CameraFeedTrack>>>({})
+  const [actualGear, setActualGear] = useState<'D' | 'R'>('D')
   const [playbackEpoch, setPlaybackEpoch] = useState(0)
   const [readings, setReadings] = useState<ControlReadings>({ validUntilMs: 0 })
   const panel = params.has('control-fixture')
   const instruments = useCameraInstruments({ row, map: course, session: panel ? readings
-    : { validUntilMs: Infinity, requestedGear: params.has('shift') ? 'R' : 'D', actualGear: 'D', speedKph: 14.4, pedals } })
+    : { validUntilMs: Infinity, requestedGear: params.has('shift') ? 'R' : 'D', actualGear, speedKph: 14.4, pedals } })
   useEffect(() => {
     const reconnect = () => {
       setFrames({})
       setPlaybackEpoch(epoch => epoch + 1)
     }
+    const shift = () => setActualGear(gear => gear === 'D' ? 'R' : 'D')
     window.addEventListener('replace-observer', reconnect)
-    return () => window.removeEventListener('replace-observer', reconnect)
+    window.addEventListener('shift-chassis', shift)
+    return () => {
+      window.removeEventListener('replace-observer', reconnect)
+      window.removeEventListener('shift-chassis', shift)
+    }
   }, [])
   return <main id="workspace" className="driving">
     <h1>模拟视频测试</h1>

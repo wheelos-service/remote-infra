@@ -44,6 +44,7 @@ Sign in with the administrator created during setup. The fleet starts empty.
 The managed Gateway uses active vehicle enrollment for native control.
 An operator with control permission can request a session when the vehicle's
 native-v3 receiver is online and the dashboard verifies all three front cameras.
+[Reverse gear](docs/compatibility.md#automatic-rear-view) also requires a verified rear-center feed.
 
 The [user documentation index](docs/readme.md) covers source deployment,
 operations, administration, vehicle registration, and release limitations.

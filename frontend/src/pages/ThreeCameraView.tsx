@@ -5,20 +5,18 @@ import { Battery } from '../components/VehicleStatus'
 import CameraHud from './CameraHud'
 import type { CameraInstruments, MessageLatency } from '../lib/camera-state'
 import { bindCameraFeed, type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
-import { isSingleFront } from '../lib/camera-view'
-import type { FrontCamera } from '../lib/camera-view'
+import { frontCameras, isSingleFront, rearCamera, visibleCameras } from '../lib/camera-view'
+import type { DrivingCamera, StampedCamera } from '../lib/camera-view'
 
 export type { FrontCamera } from '../lib/camera-view'
-export const frontCameras: { name: 'left' | 'center' | 'right'; label: string }[] = [
-  { name: 'left', label: '前左' }, { name: 'center', label: '前中' }, { name: 'right', label: '前右' },
-]
+export { frontCameras }
 
 type LatencySources = {
-  camera: (name: typeof frontCameras[number]['name'], now: number) => MessageLatency | undefined
+  camera: (name: StampedCamera, now: number) => MessageLatency | undefined
   control?: (now: number) => MessageLatency | undefined
 }
 
-function FeedLatency({ camera, control }: LatencySources) {
+function FeedLatency({ camera, control, rear }: LatencySources & { rear: boolean }) {
   // Refresh just this overlay between frames and ACKs, including during stalls.
   const [, refresh] = useState(0)
   useEffect(() => {
@@ -36,21 +34,24 @@ function FeedLatency({ camera, control }: LatencySources) {
   return <div className="feed-latency" role="group" aria-label="相机与控制延迟（毫秒）">
     <span aria-hidden="true">延迟 <br />ms</span>
     <dl>
-      {frontCameras.map(({ name, label }) => reading(name, label, camera(name, now)))}
+      {frontCameras.map(front => {
+        const { name, label } = rear && front.name === 'center' ? rearCamera : front
+        return reading(name, label, camera(name, now))
+      })}
       {reading('control', '控制', control?.(now))}
     </dl>
   </div>
 }
 
-function CameraSlot({ name, label, track, live, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented, latency }: {
-  name: FrontCamera; label: string; track?: CameraFeedTrack; live: boolean; failure?: string; requireFrameCallback?: boolean
+function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented, latency }: {
+  name: DrivingCamera; label: string; track?: CameraFeedTrack; live: boolean; inactive?: boolean; failure?: string; requireFrameCallback?: boolean
   latency?: LatencySources
   demoPaused?: boolean
-  onFrame?: (name: FrontCamera, live: boolean, track?: CameraFeedTrack) => void
-  onProgress?: (name: FrontCamera, track: CameraFeedTrack) => void
-  onPresented?: (name: FrontCamera, track: CameraFeedTrack, count?: number) => void
-  onSample?: (name: FrontCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
-  onStats?: (name: FrontCamera, stats: CameraFrameStats) => void
+  onFrame?: (name: DrivingCamera, live: boolean, track?: CameraFeedTrack) => void
+  onProgress?: (name: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
+  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number) => void
+  onSample?: (name: DrivingCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
+  onStats?: (name: DrivingCamera, stats: CameraFrameStats) => void
 }) {
   const video = useRef<HTMLVideoElement>(null)
   const presentedRef = useRef(onPresented)
@@ -62,6 +63,8 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
   const onProgressRef = useRef(onProgress)
   onFrameRef.current = onFrame
   onStatsRef.current = onStats
+  const visibleRef = useRef(!inactive)
+  visibleRef.current = !inactive
   onProgressRef.current = onProgress
   const [hasRendered, setHasRendered] = useState(false)
   useEffect(() => {
@@ -77,7 +80,7 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
       onPresented: count => presentedRef.current?.(name, track, count),
       onFrame: rtpTimestamp => {
         if (video.current) sampleRef.current?.(name, track, video.current, rtpTimestamp)
-        onProgressRef.current?.(name, track)
+        onProgressRef.current?.(name, track, visibleRef.current)
       },
       onStats: stats => onStatsRef.current?.(name, stats),
     })
@@ -86,7 +89,7 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
   const feedStatus = demoPaused ? '演示暂停' : live ? (demo ? '合成画面' : '正在出帧')
     : track ? '卡顿 / 等待出帧' : '等待视频'
   const unavailable = failure && (demo ? failure : `相机${failure} · 不可驾驶`)
-  return <section data-camera={name} className="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded border border-slate-700 bg-black">
+  return <section data-camera={name} aria-hidden={inactive || undefined} className="relative flex min-h-0 min-w-0 flex-col overflow-hidden rounded border border-slate-700 bg-black">
     <header className="feed-header">
       <span className="flex items-center gap-2"><Camera size={16} aria-hidden="true" />{label}</span>
       <span className={failure ? 'text-red-300' : live && !demo ? 'text-emerald-300' : 'text-amber-300'}>
@@ -106,7 +109,7 @@ function CameraSlot({ name, label, track, live, failure, demoPaused, requireFram
           {unavailable || (track ? '等待首帧出画…' : '未接入该相机')}
         </p>
       )}
-      {latency && <FeedLatency {...latency} />}
+      {latency && <FeedLatency {...latency} rear={name === 'rear-center'} />}
     </div>
   </section>
 }
@@ -120,15 +123,15 @@ export default function ThreeCameraView({
   latency?: LatencySources
   playbackEpoch?: number
   demo?: { startFullscreen: boolean; paused: boolean; toggle: () => void; requestedGear: 'D' | 'R' }
-  tracks?: Partial<Record<FrontCamera, CameraFeedTrack>>
-  frames?: Partial<Record<FrontCamera, CameraFeedTrack>>
-  failedCameras?: Partial<Record<FrontCamera, string>>
+  tracks?: Partial<Record<DrivingCamera, CameraFeedTrack>>
+  frames?: Partial<Record<DrivingCamera, CameraFeedTrack>>
+  failedCameras?: Partial<Record<DrivingCamera, string>>
   requireFrameCallback?: boolean
-  onFrame?: (name: FrontCamera, live: boolean, track?: CameraFeedTrack) => void
-  onProgress?: (name: FrontCamera, track: CameraFeedTrack) => void
-  onPresented?: (name: FrontCamera, track: CameraFeedTrack, count?: number) => void
-  onSample?: (name: FrontCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
-  onStats?: (name: FrontCamera, stats: CameraFrameStats) => void
+  onFrame?: (name: DrivingCamera, live: boolean, track?: CameraFeedTrack) => void
+  onProgress?: (name: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
+  onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number) => void
+  onSample?: (name: DrivingCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => void
+  onStats?: (name: DrivingCamera, stats: CameraFrameStats) => void
 }) {
   const [focused, setFocused] = useState(false)
   const [fullscreen, setFullscreen] = useState(demo?.startFullscreen ?? false)
@@ -161,17 +164,22 @@ export default function ThreeCameraView({
     }
   }, [fullscreen, requireFrameCallback])
   const singleFront = isSingleFront(tracks)
-  const displayedCameras: { name: FrontCamera; label: string }[] = singleFront
-    ? [{ name: 'front', label: '前视（单路）' }]
-    : frontCameras
+  const reversing = readings.row.id === vehicleId && readings.rearView && !demo
+  const rear = Boolean(reversing && !singleFront)
+  const primary = rear ? rearCamera.name : 'center'
+  const slots = visibleCameras('front', tracks)
   const Title = fullscreen ? 'h1' : 'span'
   const instruments = fullscreen && !tiled
   const freshness = fullscreen && readings.row.id === vehicleId ? readings : undefined
   const row = freshness?.row
   const layout = instruments ? 'immersive' : singleFront ? 'single' : !fullscreen && focused ? 'focused' : 'triple'
-  return <section ref={wall} className={fullscreen ? 'camera-wall fixed' : 'camera-wall'} aria-label="前视视频">
+  return <section ref={wall} className={fullscreen ? 'camera-wall fixed' : 'camera-wall'} aria-label={rear ? '倒车视频' : '前视视频'}>
     <header className="camera-toolbar">
-      <Title className="camera-title">{vehicleId}<span> · {singleFront ? '单路前视画面' : '三路前视画面'}</span></Title>
+      <Title className="camera-title">{vehicleId}<span> · {rear ? '后视主画面' : singleFront ? '单路前视画面' : '三路前视画面'}</span></Title>
+      {reversing && <span role="status" className="text-amber-200">
+        {readings.row.gear === 'R' ? '倒挡' : '挡位未知'}
+        {singleFront || !tracks['rear-center'] ? ' · 后视不可用' : ''}
+      </span>}
       {freshness && row && <div className="camera-status">
         {readings.map && <span className="text-amber-200">模拟数据 · 只读</span>}
         {!freshness.online ? <span className="text-amber-200">遥测离线</span>
@@ -189,7 +197,7 @@ export default function ThreeCameraView({
         {fullscreen ? <button type="button" className="action" onClick={() => setTiled(value => !value)}>
           {tiled ? <Gauge size={16} aria-hidden="true" /> : <PanelsTopLeft size={16} aria-hidden="true" />}
           {tiled ? '主视角' : singleFront ? '隐藏仪表' : '平铺三路'}
-        </button> : !singleFront && <button type="button" disabled={!tracks.center} onClick={() => setFocused(value => !value)} aria-pressed={focused} className="action">
+        </button> : !singleFront && <button type="button" disabled={!tracks[primary]} onClick={() => setFocused(value => !value)} aria-pressed={focused} className="action">
           <Expand size={15} aria-hidden="true" />{focused ? '恢复三路布局' : '放大中间'}
         </button>}
         <button type="button" ref={fullscreenButton} onClick={() => {
@@ -202,12 +210,17 @@ export default function ThreeCameraView({
       </div>
     </header>
     <div className="video-grid" data-layout={layout}>
-      {displayedCameras.map(camera => <div key={camera.name} data-slot={camera.name}>
-        {/* A replacement observer needs new video elements while the operator's layout stays in place. */}
-        <CameraSlot key={playbackEpoch} {...camera} track={tracks[camera.name]} live={Boolean(tracks[camera.name]) && frames[camera.name] === tracks[camera.name]}
-          latency={camera.name === 'center' ? latency : undefined}
-          failure={failedCameras[camera.name]} requireFrameCallback={requireFrameCallback} demoPaused={demo?.paused}
-          onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />
+      {slots.map(camera => <div key={camera.name} data-slot={camera.name}>
+        {/* Both center videos stay attached so a gear change preserves their frame history. */}
+        {(camera.name === 'center' && (rear || tracks['rear-center']) ? [camera, rearCamera] : [camera]).map(feed => {
+          const { name } = feed
+          const inactive = camera.name === 'center' && name !== primary
+          return <CameraSlot key={`${playbackEpoch}-${name}`} {...feed} inactive={inactive}
+            track={tracks[name]} live={Boolean(tracks[name]) && frames[name] === tracks[name]}
+            latency={name === primary ? latency : undefined}
+            failure={failedCameras[name]} requireFrameCallback={requireFrameCallback} demoPaused={demo?.paused}
+            onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />
+        })}
       </div>)}
       {instruments && freshness && <CameraHud {...freshness} demoRequest={demo?.requestedGear} />}
     </div>

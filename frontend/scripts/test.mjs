@@ -437,6 +437,21 @@ test('the workbench expires directory readings even when the next poll is blocke
   assert.equal(at(10001).expires, Infinity)
 })
 
+test('a directory camera preference expires with its chassis and cannot contradict the measurement', () => {
+  const entry = mockFleet.createMockFleet(demoMap, 0, 1_793_333_000_000, 0).entries[0]
+  entry.state.chassis.message.gear_location = 'GEAR_REVERSE'
+  const row = fleetOverview.overviewVehicle(entry, undefined, undefined, 0)
+  const view = now => cameraInstruments({ entry, row }, now).rearView
+  assert.equal(view(0), true, 'older Gateway without preference')
+  const { receivedAtClientMs, receivedAtWallMs, ...wire } = entry
+  assert.equal(api.vehicleEntrySchema.safeParse({ ...wire, primary_camera: 'camera-center' }).success, false)
+  entry.primary_camera = 'camera-rear-center'
+  assert.equal(view(0), true)
+  assert.equal(view(5001), undefined)
+  entry.state.chassis.age_ms = null
+  assert.equal(view(0), undefined)
+})
+
 test('the dial follows the newest chassis sample across rooms and keeps the local request independent', () => {
   const t = 1_793_333_000_000
   const entry = mockFleet.createMockFleet(demoMap, 0, t, 0).entries[0]
@@ -451,11 +466,18 @@ test('the dial follows the newest chassis sample across rooms and keeps the loca
   const at = now => cameraInstruments({ row, entry, camera, session }, now)
   assert.equal(at(300).requestedGear, 'R')
   assert.equal(at(300).row.gear, 'D')
+  assert.equal(at(300).rearView, false)
+  telemetry.chassis.message.gear_location = 'GEAR_REVERSE'
+  assert.equal(at(300).rearView, true)
   assert.equal(at(300).row.speed, 18)
   assert.deepEqual(at(300).row.pedals, { throttle: null, brake: 64 })
   session.sourceTimeMs = t + 310
   session.validUntilMs = 810
   assert.equal(at(330).row.gear, 'N')
+  assert.equal(at(330).rearView, false)
+  session.actualGear = 'R'
+  assert.equal(at(330).rearView, true)
+  assert.equal(at(810).rearView, undefined)
   assert.deepEqual(at(330).row.pedals, session.pedals)
   assert.equal(at(810).row.speed, null)
   assert.deepEqual(at(810).row.pedals, { throttle: null, brake: null }, 'no stale measurements or earlier directory values')
@@ -781,11 +803,11 @@ test('camera grouping preserves pending direction, manual override and single-tr
   view.gear('GEAR_DRIVE')
   view.command({ mode: 'high_level', action: 'reverse' })
   view.gear('GEAR_DRIVE')
-  assert.equal(view.group, 'rear')
+  assert.equal(view.group, 'front')
   assert.match(view.status, /请求中/)
   view.command({ mode: 'high_level', action: 'stop' })
   view.gear(undefined)
-  assert.equal(view.group, 'rear')
+  assert.equal(view.group, 'front')
   view.setMode('front')
   view.gear('GEAR_REVERSE')
   assert.equal(view.group, 'front')
@@ -798,7 +820,9 @@ test('camera grouping preserves pending direction, manual override and single-tr
   assert.deepEqual(cameraView.visibleCameras('front', { front: true, center: true }).map(value => value.name),
     ['left', 'center', 'right'])
   assert.deepEqual(cameraView.visibleCameras('rear', { front: true }).map(value => value.name),
-    ['rear-left', 'rear-center', 'rear-right'])
+    ['front'])
+  assert.deepEqual(cameraView.visibleCameras('rear', { center: true, 'rear-center': true }).map(value => value.name),
+    ['left', 'rear-center', 'right'])
   assert.equal(cameraView.trackCameraName('camera-rear-center'), 'rear-center')
   assert.equal(cameraView.trackCameraName('camera0'), 'front')
   assert.equal(cameraView.trackCameraName('unknown'), undefined)
@@ -2847,7 +2871,7 @@ test('uses bearer auth and URL-encodes detail IDs', async () => {
   }
   try {
     await api.fetchVehicle('fleet / one', 'secret-test-token')
-    assert.match(observedUrl, /fleet%20%2F%20one\/state$/)
+    assert.match(observedUrl, /fleet%20%2F%20one\/state\?include=primary_camera$/)
     assert.equal(observedCache, 'no-store')
     assert.equal(observedAuthorization, 'Bearer secret-test-token')
   } finally {
@@ -3839,6 +3863,20 @@ test('independent vehicle observers keep their own lease and Room cleanup lifecy
   await second.lifecycle.stop()
   assert.equal(second.calls.disconnected, 1)
   assert.deepEqual(second.calls.released[0], ['fleet-2', secondSessionId, 'original-bearer'])
+})
+
+test('rear-center is the fourth stamped track for both generated video and H.264', async () => {
+  const { generatedFrameStamp, decodeCaptureStamp } = await loadBundle('bench-camera')
+  assert.equal(cameraView.isSupportedCamera('rear-center'), true)
+  assert.equal(cameraView.isSupportedCamera('rear-left'), false)
+  const bytes = Buffer.from('b3000030390000000c80f35f', 'hex')
+  const pixels = new Uint8ClampedArray(384)
+  for (let i = 0; i < 96; ++i) pixels[4*i] = bytes[i >> 3] & (128 >> (i % 8)) ? 240 : 16
+  assert.equal(generatedFrameStamp(pixels, 3, 12345), 3200)
+  assert.equal(decodeCaptureStamp(bytes, 3, 12345), 3200)
+  assert.equal(decodeCaptureStamp(bytes, 1, 12345), undefined)
+  assert.equal(decodeCaptureStamp(bytes, 3, 12346), undefined)
+  assert.equal(decodeCaptureStamp(bytes, 4, 12345), undefined)
 })
 
 test('generated-camera bench rejects corrupted, stale, wrong-camera and previous-Gateway frames', async () => {

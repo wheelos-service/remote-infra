@@ -1,3 +1,4 @@
+import { cameraGroupForGear } from '@livekit-infra/teleop-shared/camera-view'
 import { z } from 'zod'
 import { teleopConfig } from './teleop-config'
 import { organizationHeaders } from './organization-context'
@@ -93,6 +94,7 @@ export const vehicleEntrySchema = z
   .object({
     vehicle_id: z.string().regex(/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/),
     name: z.string(),
+    primary_camera: z.enum(['camera-center', 'camera-rear-center']).optional(),
     state: vehicleTelemetrySchema.nullable(),
     received_at_ms: safeInteger.min(1).nullable(),
     server_time_ms: safeInteger.min(1),
@@ -106,6 +108,14 @@ export const vehicleEntrySchema = z
   })
   .strict()
   .superRefine((entry, context) => {
+    if (entry.primary_camera && cameraGroupForGear(entry.state?.chassis.message?.gear_location) !==
+        (entry.primary_camera === 'camera-rear-center' ? 'rear' : 'front')) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'Primary camera does not match chassis gear',
+        path: ['primary_camera'],
+      })
+    }
     if (entry.state && entry.state.vehicle_id !== entry.vehicle_id) {
       context.addIssue({
         code: z.ZodIssueCode.custom,
@@ -186,7 +196,7 @@ export async function fetchVehicles(
   token: string,
   signal?: AbortSignal,
 ): Promise<VehicleDirectoryEntry[]> {
-  const raw = await fetchEntry('/api/vehicles', token, signal)
+  const raw = await fetchEntry('/api/vehicles?include=primary_camera', token, signal)
   const parsed = vehiclesResponseSchema.safeParse(raw)
   if (!parsed.success) throw new VehiclesApiError('车辆目录响应与预期数据格式不符')
   return parsed.data.vehicles
@@ -197,7 +207,7 @@ export async function fetchVehicle(
   token: string,
   signal?: AbortSignal,
 ): Promise<VehicleDirectoryEntry> {
-  const raw = await fetchEntry(`/api/vehicles/${encodeURIComponent(vehicleId)}/state`, token, signal)
+  const raw = await fetchEntry(`/api/vehicles/${encodeURIComponent(vehicleId)}/state?include=primary_camera`, token, signal)
   const parsed = vehicleEntrySchema.safeParse(raw)
   if (!parsed.success) throw new VehiclesApiError('车辆状态响应与预期数据格式不符')
   return parsed.data

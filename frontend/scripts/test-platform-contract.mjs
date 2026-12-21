@@ -44,6 +44,7 @@ for (const scenario of corpus) {
   assert.equal(business.vehicle_id, entry.vehicle_id, name)
   assert.deepEqual(business.capabilities, { mission_commands: false, geographic_projection: false, driving: false }, name)
   if ('speed' in expected) assert.equal(entry.state.chassis.message.speed_mps, expected.speed, name)
+  assert.equal(entry.primary_camera, expected.primary_camera, name)
   if ('gear' in expected) assert.equal(entry.state.chassis.message.gear_location, expected.gear, name)
   if ('history' in expected) assert.equal(business.history.length, expected.history, name)
   for (const [field, status] of [['open_alerts', 'open'], ['resolved_alerts', 'resolved']]) {

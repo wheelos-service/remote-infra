@@ -52,6 +52,8 @@
 }
 .video-grid [data-slot] { display: flex; min-width: 0; min-height: 0; }
 .video-grid [data-camera] { flex: 1; }
+.video-grid [data-slot="center"] { position: relative; }
+.video-grid [data-camera][aria-hidden="true"] { position: absolute; inset: 0; opacity: 0; pointer-events: none; }
 .camera-wall:not(.fixed) .video-grid { max-height: max(240px, 100dvh - 514px); width: 100%; aspect-ratio: 16 / 6; }
 .driving .camera-wall:not(.fixed) [data-layout="triple"] { grid-template-columns: 1fr 2.4fr 1fr; }
 .video-grid[data-layout="single"] { grid-template-columns: 1fr; }
@@ -113,8 +115,8 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
 }
 [data-layout="immersive"] [data-slot] { position: absolute; }
 [data-layout="immersive"] :is([data-slot="front"], [data-slot="center"]) { inset: 0; }
-[data-layout="immersive"] :is([data-camera="front"], [data-camera="center"]) { border: 0; border-radius: 0; }
-[data-layout="immersive"] :is([data-camera="front"], [data-camera="center"]) .feed-header {
+[data-layout="immersive"] :is([data-camera="front"], [data-camera$="center"]) { border: 0; border-radius: 0; }
+[data-layout="immersive"] :is([data-camera="front"], [data-camera$="center"]) .feed-header {
   position: absolute;
   top: var(--inset);
   left: 50%;
@@ -125,7 +127,7 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
   z-index: 1;
   gap: 12px;
 }
-[data-layout="immersive"] :is([data-camera="front"], [data-camera="center"]) .frame-warning {
+[data-layout="immersive"] :is([data-camera="front"], [data-camera$="center"]) .frame-warning {
   top: calc(var(--inset) + 48px);
   right: 50%;
   transform: translateX(50%);
@@ -144,14 +146,14 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
   max-width: calc(100% - 2 * var(--mirror-edge));
 }
 @container (800px <= width < 1280px) {
-  [data-layout="immersive"] [data-camera="center"]:has(.feed-latency) .feed-header {
+  [data-layout="immersive"] [data-camera$="center"]:has(.feed-latency) .feed-header {
     left: var(--mirror-edge);
     transform: none;
   }
 }
 @container (width < 800px) {
-  [data-layout="immersive"] [data-camera="center"]:has(.feed-latency) .feed-header { top: calc(var(--inset) + 48px); }
-  [data-layout="immersive"] [data-camera="center"] .frame-warning:has(~ .feed-latency) { top: calc(var(--inset) + 88px); }
+  [data-layout="immersive"] [data-camera$="center"]:has(.feed-latency) .feed-header { top: calc(var(--inset) + 48px); }
+  [data-layout="immersive"] [data-camera$="center"] .frame-warning:has(~ .feed-latency) { top: calc(var(--inset) + 88px); }
 }
 [data-layout="immersive"] :is([data-camera="left"], [data-camera="right"]) {
   border-color: rgb(222 237 246 / 55%);
@@ -263,8 +265,8 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
 @media (width <= 600px) and (orientation: portrait) {
   .camera-status { order: 1; width: 100%; justify-content: space-between; }
   .video-grid[data-layout="immersive"] { --mirror-width: calc(50% - 1.5 * var(--inset)); --mirror-limit: 27%; }
-  [data-layout="immersive"] [data-camera="center"] .feed-header { top: 31%; }
-  [data-layout="immersive"] [data-camera="center"] .frame-warning { top: auto; bottom: 28%; }
+  [data-layout="immersive"] [data-camera$="center"] .feed-header { top: 31%; }
+  [data-layout="immersive"] [data-camera$="center"] .frame-warning { top: auto; bottom: 28%; }
   .camera-hud { --instrument: min(43cqw, max(130px, 26cqh)); }
   /* Both mirrors take the top row on small displays. */
   [data-layout="immersive"] .feed-latency {
@@ -272,10 +274,10 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
     right: var(--inset);
     max-width: none;
   }
-  [data-layout="immersive"] [data-camera="center"]:has(.feed-latency) .feed-header {
+  [data-layout="immersive"] [data-camera$="center"]:has(.feed-latency) .feed-header {
     top: calc(var(--mirror-limit) + 2 * var(--inset) + 48px);
   }
-  [data-layout="immersive"] [data-camera="center"] .frame-warning:has(~ .feed-latency) { top: auto; bottom: 28%; }
+  [data-layout="immersive"] [data-camera$="center"] .frame-warning:has(~ .feed-latency) { top: auto; bottom: 28%; }
 }
 @media (width < 520px) {
   .feed-latency { padding-inline: 4px; }
@@ -295,8 +297,8 @@ html:has(.camera-wall.fixed) { overflow: hidden; }
   [data-layout="immersive"] .feed-latency br { display: none; }
   [data-layout="immersive"] .feed-latency dl { display: block; }
   [data-layout="immersive"] [data-latency] { display: flex; justify-content: space-between; border: 0; }
-  [data-layout="immersive"] [data-camera="center"]:has(.feed-latency) .feed-header { top: 96px; }
-  [data-layout="immersive"] [data-camera="center"] .frame-warning:has(~ .feed-latency) { top: 126px; bottom: auto; }
+  [data-layout="immersive"] [data-camera$="center"]:has(.feed-latency) .feed-header { top: 96px; }
+  [data-layout="immersive"] [data-camera$="center"] .frame-warning:has(~ .feed-latency) { top: 126px; bottom: auto; }
   .camera-wall.fixed [data-layout="triple"]:has(.feed-latency) {
     grid-template: repeat(2, minmax(0, 1fr)) / minmax(0, 2fr) minmax(0, 1fr);
   }

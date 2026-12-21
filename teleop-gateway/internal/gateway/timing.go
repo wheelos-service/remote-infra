@@ -27,6 +27,10 @@ type timingLimits struct {
 }
 
 type timingConfig struct {
+	Telemetry struct {
+		FreshSampleMS     int64 `json:"freshSampleMs"`
+		FutureToleranceMS int64 `json:"futureToleranceMs"`
+	} `json:"telemetry"`
 	Limits                timingLimits        `json:"limits"`
 	OperationsFreshnessMS int64               `json:"operationsFreshnessMs"`
 	Control               ControlTimingPolicy `json:"control"`
@@ -52,6 +56,7 @@ func parseTiming(data []byte) (timingConfig, error) {
 		return timingConfig{}, errors.New("invalid control timing in timing.json")
 	}
 	for _, ms := range []int64{p.ContextTTLMS, cfg.LeaseMS, cfg.ReceiverTTLMS, cfg.VehicleOnlineMS, cfg.OperationsFreshnessMS,
+		cfg.Telemetry.FreshSampleMS, cfg.Telemetry.FutureToleranceMS,
 		l.MinTickMS, l.MinPauseMS, l.MinMediaGraceMS, l.MinACKMS, l.MinFeedbackMS} {
 		if ms <= 0 || ms > (1<<63-1)/int64(time.Millisecond) {
 			return timingConfig{}, errors.New("invalid duration in timing.json")

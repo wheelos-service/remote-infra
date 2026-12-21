@@ -152,7 +152,7 @@ async function signIn(page: Page, role: 'viewer' | 'remote_operator' | 'org_admi
   let viewing = 0
   await page.route('**/api/auth/me', route => route.fulfill({ json: { Name: 'operator-name-for-layout-tests' } }))
   await page.route('**/api/organizations/context', route => route.fulfill({ json: { mode: 'managed', organizations: [organization] } }))
-  await page.route('**/api/vehicles', route => route.fulfill({ json: { vehicles: [report ?? vehicle] } }))
+  await page.route('**/api/vehicles?include=primary_camera', route => route.fulfill({ json: { vehicles: [report ?? vehicle] } }))
   await page.route('**/api/vehicles/test-one/viewing/acquire', route => {
     viewing++
     return route.fulfill({ status: 403 })
@@ -604,9 +604,27 @@ async function playTestFeeds(page: Page, query = '') {
   }).outputFiles[0].text
   await page.route('**/main.js', route => route.fulfill({ contentType: 'text/javascript', body: script }))
   await page.goto('/?' + query)
-  await expect(page.getByText('正在出帧')).toHaveCount(query.includes('single') ? 1 : 3)
+  await expect(page.getByText('正在出帧')).toHaveCount(query.includes('single') ? 1 : query.includes('four') ? 4 : 3)
   await page.getByRole('button', { name: '全屏查看' }).click()
 }
+
+test('four playing videos stay attached and advance while the primary view changes', async ({ page }) => {
+  await playTestFeeds(page, 'four&shift')
+  const front = page.locator('[data-camera="center"]')
+  const rear = page.locator('[data-camera="rear-center"]')
+  await expect(page.locator('.hud-gear strong')).toHaveText('R/D')
+  await expect(rear).toHaveAttribute('aria-hidden', 'true')
+  const nextFrame = (camera: string) => page.locator(`[data-camera="${camera}"] video`).evaluate(video =>
+    new Promise<void>(resolve => (video as HTMLVideoElement).requestVideoFrameCallback(() => resolve())))
+  await nextFrame('rear-center')
+  await page.evaluate(() => window.dispatchEvent(new Event('shift-chassis')))
+  await expect(front).toHaveAttribute('aria-hidden', 'true')
+  await expect(rear).toHaveCSS('opacity', '1')
+  await nextFrame('center')
+  await page.evaluate(() => window.dispatchEvent(new Event('shift-chassis')))
+  await expect(front).toHaveCSS('opacity', '1')
+  await expect(page.locator('video[data-attaches="1"]')).toHaveCount(4)
+})
 
 test('matching gear and active video feeds in fullscreen @visual', async ({ page }) => {
   await playTestFeeds(page)
@@ -755,8 +773,10 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive' | 'operat
   await page.clock.install({ time: new Date(now) })
   await page.clock.pauseAt(new Date(now + 2000))
   await page.route('**/api/vehicles/test-one/data', route => route.fulfill({ status: 503 }))
+  // Advance the Gateway clock on each directory poll alongside page.clock.
+  let polls = 0
   await signIn(page, screen === 'operator' ? 'remote_operator' : 'viewer', {
-    vehicle_id: 'test-one', name: '测试车辆', state: directory, server_time_ms: now, received_at_ms: now,
+    vehicle_id: 'test-one', name: '测试车辆', state: directory, get server_time_ms() { return now + polls++ * 2000 }, received_at_ms: now,
     online: true, control: { status: 'free', is_self: false },
   })
   await page.route('**/api/vehicles/test-one/viewing/acquire', route => route.fulfill({ json: {
@@ -790,17 +810,17 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive' | 'operat
   return { publish, values }
 }
 
-async function openDrivingCameras(page: Page) {
+async function openDrivingCameras(page: Page, four = false) {
   let sync = 0
   await page.route('**/api/vehicles/test-one/control/bench-clock', route =>
     route.fulfill({ json: { epoch: 12345, elapsed_ms: 10000 + 2000 * sync++, receiver_ttl_ms: 5000 } }))
-  await openViewingRoom(page, 'operator')
+  const { publish } = await openViewingRoom(page, 'operator')
   await expect(page.getByText('手柄检测与映射')).toBeAttached()
   const overlay = page.locator('[data-camera="center"] .feed-latency')
   await expect(overlay.locator('dt')).toHaveText(['前左', '前中', '前右', '控制'])
   await expect(overlay.locator('dd')).toHaveText(['—', '—', '—', '—'])
-  await page.evaluate(() => {
-    for (const name of ['left', 'center', 'right']) {
+  await page.evaluate(four => {
+    for (const name of four ? ['left', 'center', 'right', 'rear-center'] : ['left', 'center', 'right']) {
       let userData: Uint8Array
       const track = {
         kind: 'video',
@@ -823,16 +843,72 @@ async function openDrivingCameras(page: Page) {
         trackName: 'camera-' + name, trackSid: name, track, isMuted: false, setSubscribed() {},
       } }))
     }
-  })
-  await expect(page.locator('video[data-attached]')).toHaveCount(3)
+  }, four)
+  await expect(page.locator('video[data-attached]')).toHaveCount(four ? 4 : 3)
   const frame = (name: string, bytes: string, residenceMs = 0) => page.locator(`[data-camera="${name}"] video`).evaluate(
     (video, detail) => video.dispatchEvent(new CustomEvent('test-frame', { detail })), { bytes, residenceMs })
   // Camera-bound capture stamps 9900, 9800 and 9700 ms in epoch 12345.
   await frame('left', 'b00000303900000026ac4e53')
   await frame('center', 'b10000303900000026489cbc')
   await frame('right', 'b20000303900000025e40c46')
-  return { frame, overlay }
+  return { frame, overlay, publish }
 }
+
+test('confirmed reverse switches only the center feed, retaining streams through stale feedback', async ({ page }) => {
+  const { frame, publish } = await openDrivingCameras(page, true)
+  const front = page.locator('[data-camera="center"]')
+  const rear = page.locator('[data-camera="rear-center"]')
+  const original = await front.locator('video').elementHandle()
+  const bounds = await front.boundingBox()
+  await frame('rear-center', 'b30000303900000025804f21')
+  await expect(rear).toHaveAttribute('aria-hidden', 'true')
+  await page.clock.runFor(100)
+  await publish(1, { gear_location: 'GEAR_REVERSE', speed_mps: 0 })
+  await expect(front).toHaveAttribute('aria-hidden', 'true')
+  await expect(rear).toHaveCSS('opacity', '1')
+  expect(await rear.boundingBox()).toEqual(bounds)
+  await expect(rear.locator('.feed-latency dt')).toHaveText(['前左', '后中', '前右', '控制'])
+  await expect(rear.locator('[data-latency="rear-center"] dd')).toHaveText('502')
+  await page.clock.runFor(600)
+  await expect(page.locator('.hud-gear strong')).toHaveText('—/—')
+  await expect(front).toHaveAttribute('aria-hidden', 'true')
+  await page.getByRole('button', { name: '平铺三路' }).click()
+  await expect(rear).toHaveCSS('opacity', '1')
+  await page.keyboard.press('Escape')
+  await expect(page.getByText(/已连接 · 3\/3 路出帧/)).toBeVisible()
+  await publish(7, { gear_location: 'GEAR_NEUTRAL' })
+  await expect(rear).toHaveAttribute('aria-hidden', 'true')
+  await expect(front).toHaveCSS('opacity', '1')
+  expect(await front.locator('video').evaluate((video, saved) => video === saved, original)).toBe(true)
+})
+
+test('reverse requires a verified rear frame in addition to all three front streams', async ({ page }) => {
+  const { frame, publish } = await openDrivingCameras(page, true)
+  await page.keyboard.press('Escape')
+  const acquire = page.getByRole('button', { name: '申请控制权' })
+  await frame('rear-center', 'b3000030390000002710aafa')
+  for (const [left, center, right, rear] of [
+    ['b00000303900000029046a8f', 'b100003039000000290405ca', 'b2000030390000002904b405', 'b3000030390000002904db40'],
+    ['b0000030390000002af8114f', 'b1000030390000002af87e0a', 'b2000030390000002af8cfc5', 'b3000030390000002af8a080'],
+    ['b0000030390000002cece95c', 'b1000030390000002cec8619', 'b2000030390000002cec37d6', 'b3000030390000002cec5893'],
+  ]) {
+    await page.clock.runFor(500)
+    await frame('left', left)
+    await frame('center', center)
+    await frame('right', right)
+    await frame('rear-center', rear)
+  }
+  await page.clock.runFor(500)
+  await publish(20, { gear_location: 'GEAR_REVERSE' })
+  await expect(page.locator('.camera-title')).toContainText('后视主画面')
+  await expect(acquire).toBeEnabled()
+  await frame('rear-center', 'b1000030390000002cec8619') // Front stamp cannot authorize reverse.
+  await expect(acquire).toBeDisabled()
+  await page.clock.runFor(100)
+  await publish(21, { gear_location: 'GEAR_DRIVE' })
+  await page.clock.runFor(25)
+  await expect(acquire).toBeEnabled()
+})
 
 test('driving accepts 2000 ms of browser residence and rejects 2001 ms', async ({ page }) => {
   const { frame, overlay } = await openDrivingCameras(page)
@@ -979,6 +1055,9 @@ for (const screen of ['monitor', 'drive'] as const) {
     await publish(8, { gear_location: 'GEAR_REVERSE', speed_mps: -1, brake_percentage: 0, throttle_percentage: 7 })
     await expect(values).toHaveText(['0%', '7%'])
     await expect(page.locator('.hud-gear strong')).toHaveText('—/R')
+    await expect(page.getByText('倒挡 · 后视不可用')).toBeVisible()
+    await expect(page.locator('[data-camera="rear-center"] .feed-placeholder')).toBeVisible()
+    await expect(page.locator('[data-camera="center"]')).toHaveAttribute('aria-hidden', 'true')
     await page.keyboard.press('Escape')
     await expect(page.locator('.camera-hud')).toHaveCount(0)
     const readings = page.locator('.vehicle-readings dd')
@@ -989,6 +1068,7 @@ for (const screen of ['monitor', 'drive'] as const) {
     await page.getByRole('button', { name: '全屏查看' }).click()
     await expect(values).toHaveText(['—', '—'])
     await publish(13, { gear_location: 'GEAR_DRIVE', speed_mps: 1, brake_percentage: 0, throttle_percentage: 9 })
+    await expect(page.locator('[data-camera="rear-center"]')).toHaveCount(0)
     await expect(values).toHaveText(['0%', '9%'])
     await page.clock.resume()
     await checkAccessibility(page)

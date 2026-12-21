@@ -109,6 +109,14 @@ Each entry contains `vehicle_id`, `name`, `state` (the unchanged envelope or
 No control-session ID, operator identity, or public key is exposed. Control is
 unknown if the lease component is unconfigured or an older lease cannot be
 interpreted as an active session; Redis errors return `503`, never a free lease.
+Both GET endpoints accept `?include=primary_camera`. This adds a preferred
+LiveKit track name to online entries with fresh, known chassis gear.
+`GEAR_REVERSE` selects `camera-rear-center` and drive, low, neutral or park
+select `camera-center`. Unknown gear and stale samples omit the field.
+The preference describes the returned snapshot. It grants no media access
+and gives no assurance that the track is published or producing frames.
+Viewers use newer vehicle state from the room when available.
+
 All new vehicle list/state responses use `Cache-Control: no-store`, including errors.
 
 Validate a real C++ publisher snapshot against the gateway contract with:

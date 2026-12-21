@@ -19,13 +19,14 @@ type vehicleControlSummary struct {
 }
 
 type vehicleStateResponse struct {
-	VehicleID    string                `json:"vehicle_id"`
-	Name         string                `json:"name"`
-	State        json.RawMessage       `json:"state"`
-	ReceivedAtMS *int64                `json:"received_at_ms"`
-	ServerTimeMS int64                 `json:"server_time_ms"`
-	Online       bool                  `json:"online"`
-	Control      vehicleControlSummary `json:"control"`
+	PrimaryCamera string                `json:"primary_camera,omitempty"`
+	VehicleID     string                `json:"vehicle_id"`
+	Name          string                `json:"name"`
+	State         json.RawMessage       `json:"state"`
+	ReceivedAtMS  *int64                `json:"received_at_ms"`
+	ServerTimeMS  int64                 `json:"server_time_ms"`
+	Online        bool                  `json:"online"`
+	Control       vehicleControlSummary `json:"control"`
 }
 
 type VehicleTelemetryAPI struct {
@@ -161,6 +162,37 @@ func (api *VehicleTelemetryAPI) get(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusOK, entry)
 }
 
+// The preferred track describes this chassis snapshot, not publication availability.
+// The viewer must still expire the sample and prefer newer in-room measurements.
+func (entry vehicleStateResponse) primaryCamera() string {
+	var snapshot operationsTelemetry
+	if !entry.Online || entry.ReceivedAtMS == nil || snapshot.decode(entry.State) != nil {
+		return ""
+	}
+	sample := snapshot.Chassis
+	if sample.SourceTimestampMS == nil || sample.AgeMS == nil || *sample.SourceTimestampMS > snapshot.PublishedAtMS ||
+		snapshot.PublishedAtMS-entry.ServerTimeMS > timing.Telemetry.FutureToleranceMS {
+		return ""
+	}
+	transit := entry.ServerTimeMS - min(snapshot.PublishedAtMS, *entry.ReceivedAtMS)
+	if max(entry.ServerTimeMS-*sample.SourceTimestampMS, transit+*sample.AgeMS) > timing.Telemetry.FreshSampleMS {
+		return ""
+	}
+	var chassis struct {
+		Gear string `json:"gear_location"`
+	}
+	if json.Unmarshal(sample.Message, &chassis) != nil {
+		return ""
+	}
+	switch chassis.Gear {
+	case "GEAR_REVERSE":
+		return "camera-rear-center"
+	case "GEAR_DRIVE", "GEAR_LOW", "GEAR_NEUTRAL", "GEAR_PARKING":
+		return "camera-center"
+	}
+	return ""
+}
+
 func (api *VehicleTelemetryAPI) entry(r *http.Request, vehicle RegisteredVehicle, now time.Time) (vehicleStateResponse, error) {
 	entry := vehicleStateResponse{
 		VehicleID: vehicle.VehicleID, Name: vehicle.Name, ServerTimeMS: now.UnixMilli(),
@@ -174,6 +206,10 @@ func (api *VehicleTelemetryAPI) entry(r *http.Request, vehicle RegisteredVehicle
 	if received != nil {
 		age := now.UnixMilli() - *received
 		entry.Online = age >= 0 && age <= vehicleOnlineWindow.Milliseconds()
+	}
+	// Older dashboard versions reject unknown fields on directory entries.
+	if r.URL.Query().Get("include") == "primary_camera" {
+		entry.PrimaryCamera = entry.primaryCamera()
 	}
 	if api.leases == nil {
 		return entry, nil

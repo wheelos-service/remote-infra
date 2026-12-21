@@ -3,18 +3,13 @@ import { DataPacket_Kind, DisconnectReason, Room, RoomEvent, Track, type Partici
 import { ViewingLifecycle } from '../lib/viewing-lifecycle'
 import { newViewingId, isVehicleVideoSender } from '../lib/viewing-api'
 import { teleopConfig } from '../lib/teleop-config'
-import { isSingleFront, trackCameraName } from '../lib/camera-view'
+import { isSingleFront, isSupportedCamera, trackCameraName, type DrivingCamera } from '../lib/camera-view'
 import { decodeCameraState, type CameraState } from '../lib/camera-state'
 import type { CameraFeedTrack } from '../lib/camera-feed'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
-import type { FrontCamera } from '../pages/ThreeCameraView'
 
-type CameraTracks = Partial<Record<FrontCamera, RemoteVideoTrack>>
-type CameraFailures = Partial<Record<FrontCamera, string>>
-
-function isSupportedCamera(name?: string): name is FrontCamera {
-  return name === 'front' || name === 'left' || name === 'center' || name === 'right'
-}
+type CameraTracks = Partial<Record<DrivingCamera, RemoteVideoTrack>>
+type CameraFailures = Partial<Record<DrivingCamera, string>>
 
 export function useDrivingCameras(
   vehicleId: string,
@@ -24,7 +19,7 @@ export function useDrivingCameras(
 ) {
   const [tracks, setTracks] = useState<CameraTracks>({})
   const [failedCameras, setFailedCameras] = useState<CameraFailures>({})
-  const [frames, setFrames] = useState<Partial<Record<FrontCamera, CameraFeedTrack>>>({})
+  const [frames, setFrames] = useState<Partial<Record<DrivingCamera, CameraFeedTrack>>>({})
   const [connected, setConnected] = useState(false)
   const [recovering, setRecovering] = useState(false)
   const [signalRecovering, setSignalRecovering] = useState(false)
@@ -32,14 +27,14 @@ export function useDrivingCameras(
   const [playbackEpoch, setPlaybackEpoch] = useState<number>()
   const [cameraState, setCameraState] = useState<CameraState>()
   const playbackRef = useRef<{
-    onFrame: (camera: FrontCamera, live: boolean, track: CameraFeedTrack) => void
-    onProgress: (camera: FrontCamera, track: CameraFeedTrack) => void
+    onFrame: (camera: DrivingCamera, live: boolean, track: CameraFeedTrack) => void
+    onProgress: (camera: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
   } | undefined>(undefined)
-  const reportFrame = useCallback((camera: FrontCamera, live: boolean, track?: CameraFeedTrack) => {
+  const reportFrame = useCallback((camera: DrivingCamera, live: boolean, track?: CameraFeedTrack) => {
     if (track) playbackRef.current?.onFrame(camera, live, track)
   }, [])
-  const reportProgress = useCallback((camera: FrontCamera, track: CameraFeedTrack) => {
-    playbackRef.current?.onProgress(camera, track)
+  const reportProgress = useCallback((camera: DrivingCamera, track: CameraFeedTrack, visible: boolean) => {
+    playbackRef.current?.onProgress(camera, track, visible)
   }, [])
   useEffect(() => {
     let disposed = false
@@ -53,8 +48,8 @@ export function useDrivingCameras(
     }
     let activeTracks: CameraTracks = {}
     let activeFailures: CameraFailures = {}
-    let activeFrames: Partial<Record<FrontCamera, CameraFeedTrack>> = {}
-    const updateFrames = (next: Partial<Record<FrontCamera, CameraFeedTrack>>) => {
+    let activeFrames: Partial<Record<DrivingCamera, CameraFeedTrack>> = {}
+    const updateFrames = (next: Partial<Record<DrivingCamera, CameraFeedTrack>>) => {
       activeFrames = next
       setFrames(next)
     }
@@ -66,7 +61,7 @@ export function useDrivingCameras(
       activeFailures = next
       setFailedCameras(next)
     }
-    const clearFailure = (name: FrontCamera) => {
+    const clearFailure = (name: DrivingCamera) => {
       if (!(name in activeFailures)) return
       const next = { ...activeFailures }
       delete next[name]
@@ -90,14 +85,14 @@ export function useDrivingCameras(
           diagnostics?.record('video', 'camera_stalled', camera)
         }
       },
-      onProgress: (camera, track) => {
+      onProgress: (camera, track, visible) => {
         if (disposed || !transportConnected || activeTracks[camera] !== track ||
             (camera === 'front') !== isSingleFront(activeTracks)) return
         if (activeFrames[camera] !== track) {
           updateFrames({ ...activeFrames, [camera]: track })
           diagnostics?.record('video', 'camera_live', camera)
         }
-        lifecycle.frameRendered()
+        if (visible) lifecycle.frameRendered()
       },
     }
     setPlaybackEpoch(undefined)
