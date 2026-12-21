@@ -79,12 +79,16 @@ feedback with reason `cyber_published_reset_v1` before enabling reset. This
 uses the existing reason field so older strict feedback parsers keep working.
 An acknowledgement alone never clears the browser emergency latch.
 
+The numbers below use the default layout. For controllers reporting A=1
+and X=3, [select the A/X layout](handheld-driving.md#check-the-face-buttons-before-requesting-control)
+before acquiring control. A (1) stops and X (3) requests recovery.
+
 1. Acquire the session with RT (7). Confirm the mapping and keep the dashboard
    in focus. B (1) remains emergency stop and LT (6) cycles gears.
 2. For Guardian `REMOTE_EMERGENCY_STOP` or `REMOTE_CMD_TIMEOUT`, stop the
    vehicle (absolute speed at most 0.1 m/s), center the sticks and release
-   other buttons. Hold X (2) or **解除紧急状态（X）** for one second.
-   Releasing early cancels the request. Release and press again to retry.
+   other buttons. Press X (2) once or click **解除紧急状态（X）**.
+   Holding X never repeats a request. Release and press again to retry.
 3. Wait for fresh Guardian `MANUAL` with `guardian_reset_to_standby`,
    no safety override or error, and chassis `COMPLETE_MANUAL`. The session
    stays connected. If confirmation times out, check the reported fault.

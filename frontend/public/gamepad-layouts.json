@@ -1,0 +1,28 @@
+{
+  "default": {
+    "id": "standard",
+    "label": "B 急停 (1) / X 解除 (2)",
+    "mapping": {
+      "axisX": 0,
+      "axisY": 3,
+      "invertX": false,
+      "invertY": false,
+      "emergencyButton": 1,
+      "resetButton": 2,
+      "takeoverButton": 5,
+      "gearCycleButton": 6,
+      "requestControlButton": 7,
+      "upButton": 12,
+      "downButton": 13,
+      "leftButton": 14,
+      "rightButton": 15
+    }
+  },
+  "profiles": [
+    {
+      "id": "A1-X3",
+      "label": "A 急停 (1) / X 解除 (3)",
+      "mapping": { "resetButton": 3 }
+    }
+  ]
+}

@@ -184,6 +184,14 @@ def prepare(state):
     }
     if not LOCAL:
         env["SSL_CERT_FILE"] = "/run/auth/root.crt"
+    frontend_files = [volume("runtime-config.js", "/usr/share/nginx/html/runtime-config.js")]
+    layouts = state / "gamepad-layouts.json"
+    if layouts.exists():
+        if layouts.is_symlink() or not layouts.is_file():
+            raise ValueError("gamepad-layouts.json must be a regular public file")
+        json.loads(layouts.read_text())
+        layouts.chmod(0o644)
+        frontend_files.append(volume(layouts.name, "/usr/share/nginx/html/gamepad-layouts.json"))
     services = {
         "postgres": {
             "image": "postgres:16-alpine",
@@ -230,7 +238,7 @@ def prepare(state):
         },
         "frontend": {
             "image": "authentication-test-frontend:local",
-            "volumes": [volume("runtime-config.js", "/usr/share/nginx/html/runtime-config.js")],
+            "volumes": frontend_files,
         },
         "caddy": {
             "image": "caddy:2-alpine",

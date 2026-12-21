@@ -434,6 +434,8 @@ export class ControlSessionClient {
   private arbitrationUntil = 0
   private guardianState?: string
   private guardianError?: string
+  private chassisMode?: string
+  private manualStandby = false
   private speedMps?: number
   private resetSentAt = 0
   private resetSequence = 0
@@ -453,7 +455,7 @@ export class ControlSessionClient {
     if (!this.freshArbitration) return '等待新鲜的底盘与 Guardian 反馈'
     if (this.resetSentAt && Date.now() + this.clockOffsetMs - this.resetSentAt < 2000) return '等待 Guardian 确认'
     if (this.guardianState !== 'EMERGENCY') return '当前无紧急状态'
-    if (!['REMOTE_EMERGENCY_STOP', 'REMOTE_CMD_TIMEOUT'].includes(this.guardianError ?? '')) return '该故障无法远程解除'
+    if (!['REMOTE_EMERGENCY_STOP', 'REMOTE_CMD_TIMEOUT'].includes(this.guardianError ?? '')) return `该故障无法远程解除（${this.guardianError || '故障码未知'}）`
     if (typeof this.speedMps !== 'number' || !Number.isFinite(this.speedMps) || Math.abs(this.speedMps) > 0.1) return '请停车并等待车速确认'
     return ''
   }
@@ -462,18 +464,34 @@ export class ControlSessionClient {
     if (this.recovery === 'taking_over') return '等待 Guardian 确认 REMOTE'
     if (this.resetConfirmed) return 'Guardian 已确认解除，请按 RB 接管'
     if (!this.resetSentAt) return ''
-    return Date.now() + this.clockOffsetMs - this.resetSentAt < 2000
-      ? '等待 Guardian 确认' : '未确认解除，请检查故障后重试'
+    if (!this.freshArbitration) return '等待新的底盘与 Guardian 反馈'
+    if ((this.feedback?.accepted_sequence ?? 0) < this.resetSequence) return '等待车端反馈解除请求序号'
+    if (this.guardianState === 'MANUAL') {
+      return this.chassisMode === 'COMPLETE_MANUAL' ? '等待 Guardian 安全待命确认'
+        : `等待底盘进入 COMPLETE_MANUAL（当前 ${this.chassisMode || '未知'}）`
+    }
+    if (Date.now() + this.clockOffsetMs - this.resetSentAt < 2000) return '等待 Guardian 确认'
+    return `未确认解除，${this.resetBlocker || '请松开后重新按 X'}`
   }
 
   get takeoverHold() { return steeringAlignedHold(this.steeringPct) }
 
-  get canTakeover() {
-    return this.freshArbitration && !this.isEmergencyStop && !this.remoteControlActive &&
-      this.recovery !== 'emergency' && Number.isFinite(this.steeringPct) &&
-      typeof this.speedMps === 'number' && Number.isFinite(this.speedMps) &&
-      (this.guardianState === 'AUTO' || this.guardianState === 'MANUAL') &&
-      this.guardianError === 'ERROR_NONE'
+  get takeoverBlocker(): string {
+    if (this.remoteControlActive) return '车端已接管 REMOTE'
+    if (!this.freshArbitration) return '等待有效的底盘与 Guardian 反馈'
+    if (this.isEmergencyStop || this.recovery === 'emergency') return '等待解除紧急状态'
+    if (!Number.isFinite(this.steeringPct)) return '等待底盘转向反馈'
+    if (!Number.isFinite(this.speedMps)) return '等待底盘车速反馈'
+    if (this.guardianState !== 'AUTO' && this.guardianState !== 'MANUAL') return '等待 Guardian 进入 AUTO 或 MANUAL'
+    if (this.guardianError !== 'ERROR_NONE') return `Guardian：${this.guardianError || '等待故障状态反馈'}`
+    return ''
+  }
+
+  get canTakeover() { return !this.takeoverBlocker }
+
+  get cleanStandby() {
+    return this.manualStandby && this.freshArbitration && this.recovery === 'normal' &&
+      !this.isEmergencyStop && (this.feedback?.accepted_sequence ?? 0) > 0
   }
 
   get resetConfirmed() { return this.recovery === 'standby' }
@@ -489,10 +507,14 @@ export class ControlSessionClient {
     }
     this.steeringPct = chassis?.message?.steering_percentage
     const mode = chassis?.message?.driving_mode
+    this.chassisMode = mode
     // teleop-V1 uses the same drive-by-wire mode for Guardian AUTO and REMOTE.
     const dbwActive = mode === 'COMPLETE_AUTO_DRIVE' || mode === 'COMPLETE_REMOTE_DRIVE'
     const chassisAge = this.sampleAge(chassis, publishedAt)
     const limit = Math.min(this.timing.feedbackTimeoutMs, CONTROL_TIMING.arbitrationMaxAgeMs)
+    this.manualStandby = status?.message?.state === 'MANUAL' && mode === 'COMPLETE_MANUAL' &&
+      status.message.error_code === 'ERROR_NONE' && status.message.safety_override === 'SAFETY_OVERRIDE_NONE' &&
+      typeof chassis?.message?.speed_mps === 'number' && Math.abs(chassis.message.speed_mps) <= 0.1
     if (sourcesOmitted && !status) {
       // Compact telemetry may revoke eligibility, but cannot extend it.
       this.arbitrationUntil = Math.min(this.arbitrationUntil, performance.now() + limit - chassisAge)
@@ -509,9 +531,8 @@ export class ControlSessionClient {
       if (this.freshArbitration && this.resetSentAt && this.resetSequence &&
           (this.feedback?.accepted_sequence ?? 0) >= this.resetSequence &&
           (status?.source_timestamp_ms ?? 0) > this.resetSentAt &&
-          this.guardianState === 'MANUAL' && mode === 'COMPLETE_MANUAL' &&
-          this.guardianError === 'ERROR_NONE' && status?.message?.safety_override === 'SAFETY_OVERRIDE_NONE' &&
-          status.message.reason === 'guardian_reset_to_standby') {
+          (chassis?.source_timestamp_ms ?? 0) > this.resetSentAt &&
+          this.manualStandby && status?.message?.reason === 'guardian_reset_to_standby') {
         this.recovery = 'standby'
         this.resetSentAt = 0
         this.requestedGear = undefined
