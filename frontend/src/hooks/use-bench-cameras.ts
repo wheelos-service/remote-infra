@@ -4,16 +4,15 @@ import { CLOCK_DRIFT, MAX_CAPTURE_AGE_MS, captureAgeMs, captureDeadline, decodeC
 import { organizationHeaders, requestOrganization } from '../lib/organization-context'
 import { teleopConfig } from '../lib/teleop-config'
 import type { CameraFeedTrack } from '../lib/camera-feed'
-import type { FrontCamera } from '../lib/camera-view'
+import { stampedCameras as names, type DrivingCamera } from '../lib/camera-view'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 
 import { BenchVideoStats } from '../lib/bench-video-stats'
 
-const names = ['left', 'center', 'right'] as const
-type Tracks = Partial<Record<FrontCamera, CameraFeedTrack>>
+type Tracks = Partial<Record<DrivingCamera, CameraFeedTrack>>
 
 export function useBenchCameras(vehicle: string, bearer: string, requested: boolean, connected: boolean,
-  tracks: Tracks, frames: Tracks, diagnostics: TeleopDiagnosticsBuffer) {
+  tracks: Tracks, frames: Tracks, rear: boolean, diagnostics: TeleopDiagnosticsBuffer) {
   const [eligible, setEligible] = useState(false)
   const receiverUntil = useRef(0)
   const [receiverReady, setReceiverReady] = useState(false)
@@ -24,8 +23,8 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
   // A late frame can be displayed, but must never count towards readiness.
   const displayed = useRef(new Map<CameraFeedTrack, { clock: BenchClock; stamp: number; until: number }>())
   const canvas = useRef<CanvasRenderingContext2D | null>(null)
-  const current = useRef({connected, tracks, frames})
-  current.current = {connected, tracks, frames}
+  const current = useRef({connected, tracks, frames, rear})
+  current.current = {connected, tracks, frames, rear}
   const windows = useRef(new Map<string, BenchVideoStats>())
   useEffect(() => {
     if (!eligible) return
@@ -33,6 +32,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     const timer = setInterval(() => {
       const now = performance.now()
       for (const name of names) {
+        if (name === 'rear-center' && !current.current.tracks[name]) continue
         const stats = windows.current.get(name)!
         const window = stats.window(name, now)
         diagnostics.recordWindow(window)
@@ -41,7 +41,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     }, 10000)
     return () => { clearInterval(timer); windows.current.clear() }
   }, [eligible, diagnostics])
-  const present = useCallback((name: FrontCamera, track: CameraFeedTrack, count?: number) => {
+  const present = useCallback((name: DrivingCamera, track: CameraFeedTrack, count?: number) => {
     if (current.current.tracks[name] === track) windows.current.get(name)?.present(track, count, performance.now())
   }, [])
   const latency = useCallback((name: typeof names[number], now: number) => {
@@ -56,8 +56,10 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
   }, [])
   const check = useCallback(() => {
     const now = performance.now()
-    const {connected, tracks, frames} = current.current
+    const {connected, tracks, frames, rear} = current.current
     return !document.hidden && connected && names.every(name => {
+      // Keep all three front gates, and require the fourth verified feed in reverse.
+      if (name === 'rear-center' && !rear) return true
       const track = tracks[name]
       const sample = track && samples.current.get(track)
       return sample && frames[name] === track && sample.until > now && now - sample.since >= CAMERA_TIMING.readyWindowMs
@@ -123,7 +125,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     for (const track of displayed.current.keys()) if (!Object.values(tracks).includes(track)) displayed.current.delete(track)
     for (const track of samples.current.keys()) if (!Object.values(tracks).includes(track)) samples.current.delete(track)
   }, [connected, tracks])
-  const sample = useCallback((name: FrontCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => {
+  const sample = useCallback((name: DrivingCamera, track: CameraFeedTrack, video: HTMLVideoElement, rtpTimestamp?: number) => {
     const sync = clock.current
     if (!sync || !current.current.connected || current.current.tracks[name] !== track || name === 'front') return
     const camera = names.indexOf(name)
@@ -157,5 +159,5 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     windows.current.get(name)?.age(MAX_CAPTURE_AGE_MS - (until - now) * CLOCK_DRIFT)
     samples.current.set(track, {until, stamp, since: previous && previous.until > now ? previous.since : now})
   }, [diagnostics, invalidate])
-  return {eligible, ready, requestBlocker, receiverReady, sample, present, check, invalidate, latency}
+  return {eligible, ready: ready && check(), requestBlocker, receiverReady, sample, present, check, invalidate, latency}
 }

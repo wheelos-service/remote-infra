@@ -282,6 +282,38 @@ func TestVehicleTelemetryExternalFixture(t *testing.T) {
 	t.Logf("validated C++ telemetry: vehicle=%s stream=%s sequence=%d", state.VehicleID, state.StreamID, state.Sequence)
 }
 
+func TestPrimaryCameraFollowsFreshChassis(t *testing.T) {
+	f := newTelemetryFixture(t)
+	now := f.now.UnixMilli()
+	for i, tc := range []struct {
+		gear, want string
+	}{
+		{"GEAR_DRIVE", "camera-center"},
+		{"GEAR_NEUTRAL", "camera-center"},
+		{"GEAR_PARKING", "camera-center"},
+		{"GEAR_LOW", "camera-center"},
+		{"GEAR_INVALID", ""},
+		{"GEAR_NONE", ""},
+		{"GEAR_REVERSE", "camera-rear-center"},
+	} {
+		message := fmt.Sprintf(`{"gear_location":%q,"speed_mps":0}`, tc.gear)
+		state := operationsTestTelemetry(t, "car-1", int64(i+1), now, "0", fmt.Sprint(now), message)
+		f.request(t, http.MethodPost, "/api/vehicles/car-1/state", "device1", string(state.Payload), http.StatusNoContent)
+		if got := f.get(t, "car-1").PrimaryCamera; got != "" {
+			t.Fatalf("legacy response included %q", got)
+		}
+		response := f.request(t, http.MethodGet, "/api/vehicles/car-1/state?include=primary_camera", "observer", "", http.StatusOK)
+		var entry vehicleStateResponse
+		if err := json.Unmarshal(response.Body.Bytes(), &entry); err != nil || entry.PrimaryCamera != tc.want {
+			t.Fatalf("%s: camera %q, want %q, err %v", tc.gear, entry.PrimaryCamera, tc.want, err)
+		}
+	}
+	f.now = f.now.Add(time.Duration(timing.Telemetry.FreshSampleMS+1) * time.Millisecond)
+	if got := f.get(t, "car-1").primaryCamera(); got != "" {
+		t.Fatalf("stale reverse still selected %q", got)
+	}
+}
+
 func TestVehicleTelemetrySnapshotsAndControlSummary(t *testing.T) {
 	f := newTelemetryFixture(t)
 	initial := f.get(t, "car-1")

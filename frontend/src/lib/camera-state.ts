@@ -1,3 +1,4 @@
+import { cameraGroupForGear } from '@livekit-infra/teleop-shared/camera-view'
 import { z } from 'zod'
 import { chassisMessageSchema, vehicleTelemetrySchema, type VehicleTelemetry } from './vehicles-api'
 import {
@@ -138,7 +139,8 @@ export function cameraInstruments({ row, map, entry, camera, session }: CameraTe
     current.health = 'fault'
     current.healthLabel = '故障'
   }
-  const useControl = session && (!liveChassis || (session.sourceTimeMs ?? 0) >= liveChassis.time)
+  const sampleTime = liveChassis?.time ?? entry?.state?.chassis.source_timestamp_ms ?? 0
+  const useControl = session && (session.sourceTimeMs ?? 0) >= sampleTime
   const controlFresh = session && now < session.validUntilMs
   if (useControl) {
     const active = controlFresh ? session : undefined
@@ -146,8 +148,23 @@ export function cameraInstruments({ row, map, entry, camera, session }: CameraTe
     current.gear = active?.actualGear ?? '—'
     current.pedals = active?.pedals ?? readPedals()
   }
+  // Scope the Gateway preference to its own snapshot. The request shown in
+  // the HUD never participates in selecting the primary camera.
+  let group
+  if (useControl) {
+    if (controlFresh) group = cameraGroupForGear(session.actualGear)
+  } else if (chassisFresh && liveChassis) {
+    group = cameraGroupForGear(message?.gear_location)
+  } else if (chassisFresh && entry?.state) {
+    const { chassis, published_at_ms } = entry.state
+    if (chassis.age_ms !== null && chassis.source_timestamp_ms !== null && chassis.source_timestamp_ms <= published_at_ms) {
+      group = entry.primary_camera ? (entry.primary_camera === 'camera-rear-center' ? 'rear' : 'front')
+        : cameraGroupForGear(chassis.message?.gear_location)
+    }
+  }
   return {
     row: current, map, online, chassisFresh: chassisFresh && (!useControl || Boolean(controlFresh)), locationFresh,
+    rearView: group === undefined ? undefined : group === 'rear',
     state: liveLocation?.telemetry ?? entry?.state, requestedGear: session?.requestedGear,
     expires: Math.min(onlineUntil, chassis.expires, location.expires, controlFresh ? session.validUntilMs : Infinity),
   }

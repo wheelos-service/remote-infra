@@ -3,7 +3,7 @@ import { useAuth } from '../app/AuthProvider'
 import { useVehicles } from '../hooks/use-vehicles'
 import { useDrivingCameras } from '../hooks/use-driving-cameras'
 import { type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
-import { isSingleFront, type FrontCamera } from '../lib/camera-view'
+import { visibleCameras, type DrivingCamera } from '../lib/camera-view'
 import { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import { DebugSection, TelemetryDebug } from '../features/layout/DebugView'
 import ThreeCameraView from './ThreeCameraView'
@@ -23,13 +23,12 @@ import { canControlVehicle, hasVehicleContext } from '../lib/organization-contex
 
 import { useBenchCameras } from '../hooks/use-bench-cameras'
 
-function viewingStatus(cameras: ReturnType<typeof useDrivingCameras>) {
-  const single = isSingleFront(cameras.tracks)
-  const names = single ? ['front'] as const : ['left', 'center', 'right'] as const
-  const count = names.filter(name => Boolean(cameras.tracks[name]) && cameras.frames[name] === cameras.tracks[name]).length
+function viewingStatus(cameras: ReturnType<typeof useDrivingCameras>, rear: boolean) {
+  const displayed = visibleCameras(rear ? 'rear' : 'front', cameras.tracks)
+  const count = displayed.filter(({ name }) => Boolean(cameras.tracks[name]) && cameras.frames[name] === cameras.tracks[name]).length
   const transport = cameras.error ? '监看已结束' : cameras.recovering ? '正在恢复连接'
     : cameras.signalRecovering ? '信令正在恢复' : cameras.connected ? '已连接' : '正在连接'
-  return `${transport} · ${count}/${names.length} 路出帧${cameras.connected && count === 0 ? '（等待视频）' : ''}`
+  return `${transport} · ${count}/${displayed.length} 路出帧${cameras.connected && count === 0 ? '（等待视频）' : ''}`
 }
 
 function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, row: directoryRow, entry, onMonitor, controlDenied }: {
@@ -38,24 +37,24 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
 }) {
   const diagnostics = useRef(new TeleopDiagnosticsBuffer())
   const cameras = useDrivingCameras(vehicleId, bearer, true, diagnostics.current)
-  const bench = useBenchCameras(vehicleId, bearer, !observeOnly, cameras.connected, cameras.tracks, cameras.frames, diagnostics.current)
-  const drivingEnabled = !observeOnly && bench.eligible
   const [busy, setBusy] = useState(false)
   const [readings, setReadings] = useState<ControlReadings>({ validUntilMs: 0 })
   const instruments = useCameraInstruments({
-    row: directoryRow, entry, camera: cameras.cameraState, session: busy && drivingEnabled ? readings : undefined,
+    row: directoryRow, entry, camera: cameras.cameraState, session: busy ? readings : undefined,
   })
+  const bench = useBenchCameras(vehicleId, bearer, !observeOnly, cameras.connected, cameras.tracks, cameras.frames, instruments.rearView, diagnostics.current)
+  const drivingEnabled = !observeOnly && bench.eligible
   const { row } = instruments
   const gear = row.gear === 'P' || row.gear === 'N' || row.gear === 'D' || row.gear === 'R' ? row.gear : '—'
   const { reportFrame, reportProgress } = cameras
-  const onStats = useCallback((name: FrontCamera, stats: CameraFrameStats) => {
+  const onStats = useCallback((name: DrivingCamera, stats: CameraFrameStats) => {
     const extra = stats.lastResidenceMs !== undefined ? `res=${stats.lastResidenceMs}ms` : ''
     diagnostics.current.record('video', 'camera_stats',
       `${name}:ema=${stats.emaIntervalMs}ms,budget=${stats.stallBudgetMs}ms,max=${stats.maxIntervalMs}ms${extra ? `,${extra}` : ''}`)
   }, [])
   const onBusy = useCallback((value: boolean) => { setBusy(value); onBusyChange(value) }, [onBusyChange])
   const onIntent = useCallback(() => {}, [])
-  const trackChanged = useCallback((camera: FrontCamera, live: boolean, track?: CameraFeedTrack) => {
+  const trackChanged = useCallback((camera: DrivingCamera, live: boolean, track?: CameraFeedTrack) => {
     if (!live) bench.invalidate(track)
     reportFrame(camera, live, track)
   }, [bench.invalidate, reportFrame])
@@ -71,7 +70,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
     <TeleopWorkbench vehicleId={vehicleId} row={row} gear={gear}
       speedKph={row.speed ?? undefined} batteryPercent={row.battery ?? undefined}
       runModeLabel={row.modeLabel} locationLabel={row.locationReason} authenticated busy={busy} observeOnly={!drivingEnabled}
-      onBack={onClose} onMonitor={onMonitor} videoStatus={viewingStatus(cameras)}
+      onBack={onClose} onMonitor={onMonitor} videoStatus={viewingStatus(cameras, instruments.rearView)}
       cameraView={<ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={vehicleId}
         readings={instruments}
         latency={observeOnly ? undefined : { camera: bench.latency, control: drivingEnabled ? readings.messageLatency : undefined }}
@@ -115,7 +114,7 @@ function MonitorCameraFeed({ readings, bearer, onState, onStop }: {
   const { reportFrame, reportProgress } = cameras
   return <div className="space-y-2 p-3">
     <div className="flex items-center justify-between text-xs">
-      <span role="status">{viewingStatus(cameras)}</span>
+      <span role="status">{viewingStatus(cameras, Boolean(readings.rearView))}</span>
       <button type="button" onClick={onStop} className="text-sky-200">{cameras.error ? '返回并重新申请' : '停止监看'}</button>
     </div>
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}

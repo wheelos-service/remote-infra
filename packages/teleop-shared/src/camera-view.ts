@@ -3,7 +3,16 @@ import type {ControlCommand} from './input-command.js';
 export type CameraGroup = 'front' | 'rear';
 export type ViewMode = 'auto' | CameraGroup;
 
-/** Display intent is independent of actuator acknowledgement. Stop never changes view. */
+export function cameraGroupForGear(gear?: string | null): CameraGroup | undefined {
+    switch (gear) {
+        case 'GEAR_REVERSE': case 'R': return 'rear';
+        case 'GEAR_NEUTRAL': case 'GEAR_PARKING': case 'GEAR_DRIVE': case 'GEAR_LOW':
+        case 'N': case 'P': case 'D': return 'front';
+        default: return undefined;
+    }
+}
+
+/** Only measured gear selects the automatic view. Commands update pending status. */
 export class CameraView {
     private mode: ViewMode = 'auto';
     private automatic: CameraGroup = 'front';
@@ -29,14 +38,13 @@ export class CameraView {
             if (command.direction === 1) group = 'front';
         }
         if (!group) return;
-        this.automatic = group;
         this.requested = this.confirmed === group ? undefined : group;
     }
     gear(gear?: string): void {
         this.confirmed = gear === 'GEAR_REVERSE' ? 'rear'
             : gear === 'GEAR_DRIVE' || gear === 'GEAR_LOW' ? 'front' : undefined;
         if (this.requested === this.confirmed) this.requested = undefined;
-        if (!this.requested && this.confirmed) this.automatic = this.confirmed;
+        this.automatic = cameraGroupForGear(gear) ?? this.automatic;
     }
     clearIntent(): void {
         this.requested = undefined;

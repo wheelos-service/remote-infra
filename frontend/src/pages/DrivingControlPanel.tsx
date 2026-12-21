@@ -212,7 +212,7 @@ function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, re
       requireEmergencyConfirmation: true,
       send: async (intent) => {
         const active = controller.current
-        if (!active || !isControlReady(active.state, mediaReady.current)) throw new Error('控制或三路画面尚未就绪')
+        if (!active || !isControlReady(active.state, mediaReady.current)) throw new Error('控制或所需画面尚未就绪')
         if (intent.action === 'emergency_stop') stoppedSession.current = active
         const command = toV2ControlCommand(intent)
         active.setCommand(command)
@@ -510,10 +510,10 @@ function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, re
           </p>}
           <p role="status">解除紧急状态：{controller.current?.resetStatus || resetBlocker || '按 X 或点击解除按钮'}</p>
           <p className="mt-2">{videoReady
-            ? '三路画面正在出帧'
+            ? '所需画面正在出帧'
             : mediaPaused
               ? '画面短暂中断：驾驶输入已暂停'
-              : '三路画面未就绪：禁止申请或恢复输出'}</p>
+              : '所需画面未就绪：禁止申请或恢复输出'}</p>
         </div>
         <div>
           {pad?.pad && <label className="flex items-center gap-2">手柄布局

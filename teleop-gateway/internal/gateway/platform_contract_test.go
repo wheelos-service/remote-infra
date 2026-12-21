@@ -18,9 +18,9 @@ func TestPlatformMockContracts(t *testing.T) {
 	var corpus []map[string]any
 	capture := func(name string, expected map[string]any) {
 		t.Helper()
-		entry := f.request(t, http.MethodGet, "/api/vehicles/car-1/state", "observer", "", 200)
+		entry := f.request(t, http.MethodGet, "/api/vehicles/car-1/state?include=primary_camera", "observer", "", 200)
 		operations := f.request(t, http.MethodGet, "/api/vehicles/car-1/operations", "observer", "", 200)
-		directory := f.request(t, http.MethodGet, "/api/vehicles", "observer", "", 200)
+		directory := f.request(t, http.MethodGet, "/api/vehicles?include=primary_camera", "observer", "", 200)
 		var decoded OperationsResponse
 		if err := json.Unmarshal(operations.Body.Bytes(), &decoded); err != nil {
 			t.Fatal(err)
@@ -43,18 +43,18 @@ func TestPlatformMockContracts(t *testing.T) {
 	}
 	capture("never-received", map[string]any{"online": false, "freshness": "unknown", "history": 0})
 	post(1, "mock-a", `{"speed_mps":2,"gear_location":"GEAR_DRIVE","error_code":0}`, "0", fmt.Sprint(f.now.UnixMilli()))
-	capture("driving", map[string]any{"online": true, "freshness": "fresh", "speed": 2, "gear": "GEAR_DRIVE"})
+	capture("driving", map[string]any{"online": true, "freshness": "fresh", "speed": 2, "gear": "GEAR_DRIVE", "primary_camera": "camera-center"})
 	f.now = f.now.Add(time.Second)
 	post(2, "mock-a", `{"speed_mps":0,"gear_location":"GEAR_PARKING","battery_soc_percentage":null,"error_code":0}`, "0", fmt.Sprint(f.now.UnixMilli()))
-	capture("parking", map[string]any{"online": true, "freshness": "fresh", "speed": 0, "gear": "GEAR_PARKING"})
+	capture("parking", map[string]any{"online": true, "freshness": "fresh", "speed": 0, "gear": "GEAR_PARKING", "primary_camera": "camera-center"})
 	f.now = f.now.Add(time.Second)
 	post(4, "mock-a", `{"speed_mps":1,"gear_location":"GEAR_REVERSE","error_code":1}`, "0", fmt.Sprint(f.now.UnixMilli()))
-	capture("reverse-error-gap", map[string]any{"online": true, "freshness": "fresh", "gear": "GEAR_REVERSE", "open_alerts": 1, "marker": "gap"})
+	capture("reverse-error-gap", map[string]any{"online": true, "freshness": "fresh", "gear": "GEAR_REVERSE", "primary_camera": "camera-rear-center", "open_alerts": 1, "marker": "gap"})
 	f.now = f.now.Add(time.Second)
 	post(5, "mock-a", "null", "null", "null")
 	capture("missing-does-not-recover", map[string]any{"online": true, "freshness": "unknown", "open_alerts": 1, "issue": "chassis_missing"})
 	f.now = f.now.Add(time.Second)
-	post(6, "mock-a", `{"error_code":0}`, "20000", fmt.Sprint(f.now.UnixMilli()))
+	post(6, "mock-a", `{"gear_location":"GEAR_REVERSE","error_code":0}`, "20000", fmt.Sprint(f.now.UnixMilli()))
 	capture("stale-does-not-recover", map[string]any{"online": true, "freshness": "stale", "open_alerts": 1, "issue": "chassis_stale"})
 	f.now = f.now.Add(time.Second)
 	post(7, "mock-a", `{"error_code":0}`, "0", fmt.Sprint(f.now.Add(time.Minute).UnixMilli()))

@@ -27,7 +27,8 @@ Vehicle and control-session credentials have separate lifetimes.
 
 - Native acquisition requires a current instance-bound receiver heartbeat.
   The workbench enables control requests after verifying source freshness on
-  all three front cameras. An incomplete handover blocks another session.
+  all three front cameras and, in reverse, the rear-center camera as well.
+  An incomplete handover blocks another session.
 - Simulated control uses an explicit list of disposable simulators, empty by
   default. Its acknowledgements apply only to simulation sessions.
 - Task dispatch and event acknowledgement are unavailable in managed mode.
@@ -138,6 +139,24 @@ A lost or interlocked shift allows service braking and a fresh button press
 after releasing LT and recentering. The panel shows the last
 request and the fresh chassis gear separately. [Command schema](../api/schemas/vehicle-control.schema.json)
 
+#### Automatic rear view
+
+Apollo `teleop-V1` at `ff2c7caa09` and `data/sdk-kit` at `21fcc0e` support
+`camera_layout: "four"`. Configure tracks in capture-index order
+`camera-left`, `camera-center`, `camera-right`, `camera-rear-center` (0–3).
+The monitor and driving workbench keep both center feeds attached. Fresh
+chassis `GEAR_REVERSE` selects the rear feed even at rest. Drive, low,
+neutral and park restore the front feed. Both side views stay forward.
+A gear request alone leaves the view unchanged. Missing or expired gear
+feedback retains the last view for that vehicle and marks the gear unknown.
+
+A missing rear feed in reverse shows a warning. Three-camera vehicles show
+an unavailable rear slot, and single-camera observers keep their labeled
+front feed. The driving workbench requires verified rear video throughout
+the rear view in addition to the three front feeds. A failed check uses the
+existing video pause and handback logic. The local three-clip preview stays
+front-facing.
+
 The matching SDK-Kit generated publisher schedules 640 × 480 test images at
 30 fps and encodes its camera index, Gateway clock epoch, capture-time lower
 bound and CRC-16 in the top 16 rows. Physical cameras can carry their capture
@@ -145,7 +164,7 @@ stamps in LiveKit frame metadata matched by RTP timestamp. The browser samples
 the same authenticated monotonic clock and accounts for the request interval.
 Clock estimates expire after 15 seconds and allow 1000
 ppm drift plus timer resolution. The browser-local frame age limit is 2,000 ms.
-All three stamped feeds must have a source age below 2,000 ms for two continuous
+All required stamped feeds must have a source age below 2,000 ms for two continuous
 seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.

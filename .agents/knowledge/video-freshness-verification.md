@@ -50,7 +50,8 @@ vehicle -> LiveKit SFU -> target desktop browser (Chrome/Edge) media path:
 
 ## Layered Freshness Acceptance Gate (Driving Mode)
 
-All 3 front cameras (`left`, `center`, `right`) must pass every layer below for
+All 3 front cameras (`left`, `center`, `right`) plus `rear-center` (index 3)
+while the chassis-selected rear view is active must pass every layer below for
 a continuous stability window (`T_stable`) before entering or staying in
 control-ready state:
 

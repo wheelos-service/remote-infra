@@ -3,7 +3,7 @@
 ## Take control
 
 1. Open the vehicle in **远程驾驶** and keep the driving tab focused. The first standard controller is selected automatically. If you replace the controller or edit its bindings, check **手柄检测与映射** and click **确认映射**.
-2. When the receiver is online and all three camera feeds are ready, tap and release **RT** to request control. With controls centered, press **RB** or click **请求接管（制动保持）** when available.
+2. When the receiver is online and all required camera feeds are ready, tap and release **RT** to request control. With controls centered, press **RB** or click **请求接管（制动保持）** when available.
 3. Wait for **车端已接管 REMOTE**, center both sticks, and release the mapped buttons. The controller activates automatically. Start driving when the dashboard shows **手柄输入就绪**. On wheel101, the expected status after takeover is **车端仲裁：REMOTE** with **底盘模式：COMPLETE_AUTO_DRIVE**. The button numbers under **手柄检测与映射** show what the browser sees even while driving input is in standby.
 
 ## Check the face buttons before requesting control
@@ -27,7 +27,7 @@ If a shortcut fails, **最近按键** keeps the last observed button and the rea
 | D-pad left / right (buttons 14 / 15) | Full left / right steering with the steering stick centered. |
 | **B** (button 1) or **Space** | Emergency stop. The dashboard button **急停（Space）** also works. |
 
-Check **当前挡位** for the gear confirmed by the chassis. If a shift is missed, tap LT again. If the display shows **—**, wait for fresh feedback. Check behind the vehicle before reversing because all three cameras face forward. After a brief focus or video interruption, recenter the sticks and release the D-pad before driving again.
+Check **当前挡位** for the gear confirmed by the chassis. If a shift is missed, tap LT again. If the display shows **—**, wait for fresh feedback. When the chassis confirms **R**, verify the center feed reads **后中** and shows a live rear view before reversing. The side cameras still face forward. If **后视不可用** appears, reverse video is missing and the workbench blocks driving input. After a brief focus or video interruption, recenter the sticks and release the D-pad before driving again.
 
 ## Release control
 

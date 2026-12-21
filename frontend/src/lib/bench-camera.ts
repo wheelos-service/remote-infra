@@ -1,3 +1,4 @@
+import { stampedCameras } from './camera-view'
 import { CAMERA_TIMING } from './control-timing'
 
 // The generated 640x480 bench frame carries 12 bytes across its top row.
@@ -9,7 +10,7 @@ export const CLOCK_DRIFT = 1.001
 const CLOCK_VALID_MS = CAMERA_TIMING.clockValidMs
 
 export function generatedFrameStamp(pixels: Uint8ClampedArray, camera: number, epoch: number): number | undefined {
-  if (pixels.length !== 96 * 4 || camera < 0 || camera > 2) return
+  if (pixels.length !== 96 * 4 || camera < 0 || camera >= stampedCameras.length) return
   const bytes = new Uint8Array(12)
   for (let bit = 0; bit < 96; bit++) {
     const level = pixels[4 * bit]
@@ -20,7 +21,7 @@ export function generatedFrameStamp(pixels: Uint8ClampedArray, camera: number, e
 }
 
 export function decodeCaptureStamp(bytes: Uint8Array, camera: number, epoch: number): number | undefined {
-  if (bytes.length !== 12 || camera < 0 || camera > 2 || bytes[0] !== 0xb0 + camera) return
+  if (bytes.length !== 12 || camera < 0 || camera >= stampedCameras.length || bytes[0] !== 0xb0 + camera) return
   if (new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength).getUint32(1) !== epoch) return
   let crc = 0xffff
   for (const byte of bytes.subarray(0, 10)) {

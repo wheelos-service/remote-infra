@@ -33,10 +33,10 @@ and stage-by-stage exception tables, see
       `control_required=true`, `video_required=false`): connects the LiveKit
       DataChannel for low-latency control/standby heartbeats without publishing
       camera tracks until `video_required=true`.
-    - Supports both 1-camera (`camera0`) and 3-camera
-      (`camera_front`, `camera_left`, `camera_right`) layouts for both
-      `simulation` and `h264_annexb` (routing Annex-B frames by
-      `camera_index` `0..2` with independent per-camera IDR/GOP state).
+    - Supports single (`camera0`), three (`camera-left`, `camera-center`,
+      `camera-right`) and four (append `camera-rear-center`) layouts for
+      `simulation` and `h264_annexb`. Capture stamps and Annex-B frames use
+      that same index order with independent per-camera IDR/GOP state.
     - Accepts both `Lossy` and `Reliable` WebRTC DataChannel packets for
       incoming `vehicle.control.v2`, while keeping `vehicle.state` and
       `vehicle.control.feedback.v2` `Reliable`.
