@@ -10,8 +10,11 @@ export const controlCommandSchema = z.object({
   brake: integer.min(0).max(100),
   direction: z.union([z.literal(-1), z.literal(0), z.literal(1)]),
   gear_request: gear.optional(),
+  guardian_reset: z.literal(true).optional(),
   service_brake: z.literal(true).optional(),
 }).strict().refine(c => !c.gear_request || (c.steering === 0 && c.direction === 0 && c.throttle === 0 && c.brake === 20 && !c.service_brake), 'Invalid shift request')
+  .refine(c => !c.guardian_reset || (!c.gear_request && !c.service_brake && !c.throttle &&
+    !c.brake && !c.steering && !c.direction), 'Reset requires neutral controls')
   .refine(c => !c.service_brake || (c.direction === 0 && c.brake > 0), 'Invalid service brake')
   .refine((value) => !(value.throttle && value.brake), 'Conflicting pedals')
 export type ControlCommand = z.infer<typeof controlCommandSchema>
@@ -54,6 +57,7 @@ export function controlSignBytes(input: ControlPayload): Uint8Array {
     p.receiver_instance_id, p.revision, p.sequence, p.timestamp_ms,
     p.command.steering, p.command.throttle, p.command.brake, p.command.direction,
     ...(p.command.gear_request ? [p.command.gear_request] : []),
+    ...(p.command.guardian_reset ? ['guardian_reset'] : []),
     ...(p.command.service_brake ? [true] : []),
   ]))
 }

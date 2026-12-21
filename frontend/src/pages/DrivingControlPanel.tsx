@@ -2,7 +2,7 @@ import { DebugSection } from '../features/layout/DebugView'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { DataPacket_Kind, Room, RoomEvent } from 'livekit-client'
 import { teleopConfig } from '../lib/teleop-config'
-import { ControlSessionClient, isControlReady, steeringAlignedHold, type ControllerState } from '../lib/control-session-client'
+import { ControlSessionClient, isControlReady, type ControllerState } from '../lib/control-session-client'
 import { applyControlSafetyStrategy, type ControlSafetyEvent } from '../lib/control-safety'
 import { CONTROL_TIMING } from '../lib/control-timing'
 import type { ControlCommand } from '../lib/control-protocol'
@@ -39,7 +39,9 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   diagnostics?: TeleopDiagnosticsBuffer
 }) {
   const controller = useRef<ControlSessionClient | undefined>(undefined)
+  const takeoverButton = useRef<HTMLButtonElement>(null)
   const sessionButton = useRef<HTMLButtonElement>(null)
+  const disabledSession = useRef<ControlSessionClient | undefined>(undefined)
   const stoppedSession = useRef<ControlSessionClient | undefined>(undefined)
   const releasingSession = useRef<ControlSessionClient | undefined>(undefined)
   const input = useRef<ControlInput | undefined>(undefined)
@@ -184,6 +186,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   useEffect(() => {
     mounted.current = true
     const controls = new ControlInput({
+      requireEmergencyConfirmation: true,
       send: async (intent) => {
         const active = controller.current
         if (!active || !isControlReady(active.state, mediaReady.current)) throw new Error('控制或三路画面尚未就绪')
@@ -206,6 +209,17 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
         standardMapping: v2GamepadMapping,
         currentGear: () => controller.current?.actualGear,
         canDrive: () => mediaReady.current && controller.current?.handheldReady === true && stoppedSession.current !== controller.current,
+        takeover: () => takeoverButton.current?.click(),
+        resetBlocker: () => mediaReady.current && disabledSession.current !== controller.current ? controller.current?.resetBlocker ?? '控制未就绪' : '画面未就绪',
+        resetGuardian: () => {
+          const active = controller.current
+          if (!active || active.resetBlocker || !mediaReady.current || releasingSession.current) return
+          stoppedSession.current = active
+          const reset: ControlCommand = { steering: 0, throttle: 0, brake: 0, direction: 0, guardian_reset: true }
+          active.setCommand(reset)
+          onIntent(vehicleId, reset)
+          void active.tick()
+        },
         toggleControl: () => sessionButton.current?.click(),
       })
     setMapping({ ...v2GamepadMapping })
@@ -322,6 +336,10 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
           const chassis = parsed.telemetry.chassis?.message
           next.updateChassisGear(parsed.telemetry.chassis, parsed.telemetry.published_at_ms)
           next.updateArbitration(parsed.sources?.vehicle_status, parsed.telemetry.chassis, parsed.telemetry.published_at_ms, parsed.sources_omitted === true)
+          if (next.resetConfirmed && stoppedSession.current === next && disabledSession.current !== next && !releasingSession.current) {
+            input.current?.confirmEmergencyRecovery()
+            stoppedSession.current = undefined
+          }
           const preserveStatus = Boolean(parsed.sources_omitted && !status)
           if (parsed.sources_omitted) diagnostics?.record('feedback', 'vehicle_state_sources_omitted', status ? 'kept_status' : 'omitted_all')
           const sourceTime = parsed.telemetry.chassis?.source_timestamp_ms
@@ -377,14 +395,17 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
   }
   const requestTakeover = () => {
     const active = controller.current
-    if (!active || stoppedSession.current === active || !isControlReady(active.state, mediaReady.current)) return
-    const command = steeringAlignedHold(vehicleArbitration?.steeringPct)
+    if (!active?.canTakeover || !document.hasFocus() || document.hidden ||
+        stoppedSession.current === active || !isControlReady(active.state, mediaReady.current)) return
+    const command = active.takeoverHold
     active.setCommand(command)
     onIntent(vehicleId, command)
     void active.tick()
   }
   const state = controller.current?.state ?? 'idle'
   const ready = isControlReady(state, videoReady) && Boolean(controller.current?.neutralAcknowledged)
+  const resetBlocker = !ready || disabledSession.current === controller.current ? '等待控制会话与画面就绪' : !pad?.confirmed ? '请确认手柄映射'
+    : !pad.neutral ? '请将手柄回中并松开其他按钮' : controller.current?.resetBlocker
   const busy = state !== 'closed' && state !== 'idle'
   const pendingAfterError = state === 'pending' && Boolean(controller.current?.cleanupError)
   useEffect(() => {
@@ -432,10 +453,27 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
               onClick={() => { if (busy) void releaseSession(); else void acquire() }}>
               {busy ? '释放并等待车辆交接' : '申请控制权'}
             </button>
-            <button type="button" disabled={!ready || stoppedSession.current === controller.current || controller.current?.remoteControlActive} onClick={requestTakeover} className="action">
+            <button ref={takeoverButton} type="button" disabled={!ready || !pad?.confirmed || !pad.neutral || !controller.current?.canTakeover || stoppedSession.current === controller.current || controller.current?.remoteControlActive} onClick={requestTakeover} className="action">
               {controller.current?.remoteControlActive ? '车端已接管 REMOTE' : '请求接管（制动保持）'}
             </button>
+            <button type="button" className="action touch-none" disabled={Boolean(resetBlocker)}
+              onPointerDown={event => {
+                if (!event.isPrimary || event.button !== 0) return
+                event.currentTarget.setPointerCapture(event.pointerId)
+                gamepad.current?.holdDashboardReset(true)
+              }}
+              onLostPointerCapture={() => gamepad.current?.holdDashboardReset(false)}
+              onPointerUp={() => gamepad.current?.holdDashboardReset(false)}
+              onPointerCancel={() => gamepad.current?.holdDashboardReset(false)}
+              onKeyDown={event => {
+                if (event.key === 'Enter' && !event.repeat) gamepad.current?.holdDashboardReset(true)
+              }}
+              onKeyUp={() => gamepad.current?.holdDashboardReset(false)}
+              onBlur={() => gamepad.current?.holdDashboardReset(false)}>
+              解除紧急状态（X）{pad?.resetProgress ? Math.floor(pad.resetProgress * 100) + '%' : ''}
+            </button>
           </div>
+          <p role="status">{controller.current?.resetStatus || resetBlocker || '按住 X 或解除按钮 1 秒'}</p>
           <p className="mt-2">{videoReady
             ? '三路画面正在出帧'
             : mediaPaused
@@ -449,6 +487,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
               {([
                 ['axisX', '转向轴'], ['axisY', '前后轴'],
                 ['emergencyButton', '急停按钮'], ['upButton', '加速按钮'], ['downButton', '行车制动按钮'],
+                ['resetButton', '解除紧急状态按钮'], ['takeoverButton', '制动接管按钮'],
                 ['gearCycleButton', '循环换挡按钮'], ['requestControlButton', '申请 / 释放控制权按钮'],
                 ['leftButton', '左转按钮'], ['rightButton', '右转按钮'],
               ] as const).map(([key, label]) => <label key={key} className="flex items-center justify-between gap-2">
@@ -525,6 +564,7 @@ export function DrivingControlPanel({ vehicleId, bearer, videoReady, verifyVideo
       <div className="control-dock fixed inset-x-0 bottom-0 z-[60]">
         <span>{vehicleId} · {stateLabels[state]} · {inputState.gamepadEnabled ? '手柄输入就绪' : '手柄输入待命'}</span>
         <button type="button" disabled={!ready} className="action" onClick={() => {
+          disabledSession.current = controller.current
           stoppedSession.current = controller.current
           input.current?.suspend('手柄已停用至本次会话结束')
         }}>停止并停用手柄</button>

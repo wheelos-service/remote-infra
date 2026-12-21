@@ -393,3 +393,22 @@ test('keyboard toggle focus does not silently re-enable an explicitly disabled c
     await settle();
     assert.equal(h.input.isKeyboardEnabled, false);
 });
+
+test('Guardian-confirmed input cannot rearm through availability or mode toggles', () => {
+    const input = new ControlInput({
+        requireEmergencyConfirmation: true, send: async () => {},
+        onChange: () => {}, onError: error => { throw error; },
+    });
+    input.setAvailable(true);
+    input.emergencyStop();
+    input.setAvailable(false);
+    input.setAvailable(true);
+    input.setKeyboardEnabled(true);
+    input.setGamepadEnabled(true);
+    assert.equal(input.isEmergencyLatched, true);
+    assert.equal(input.isKeyboardEnabled, false);
+    assert.equal(input.isGamepadEnabled, false);
+    input.confirmEmergencyRecovery();
+    assert.equal(input.isEmergencyLatched, false);
+    assert.equal(input.isGamepadEnabled, false);
+});
