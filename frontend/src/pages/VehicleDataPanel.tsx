@@ -1,3 +1,4 @@
+import { TELEMETRY_TIMING } from '../lib/control-timing'
 import React, { useEffect, useRef, useState } from 'react'
 import { useVehicleData } from '../hooks/use-vehicle-data'
 import {
@@ -43,7 +44,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
       setDraft(undefined)
     }
   }, [data, draft, busy])
-  const current = Boolean(data) && !live.error && !preview && live.elapsedMs <= 5000
+  const current = Boolean(data) && !live.error && !preview && live.elapsedMs <= TELEMETRY_TIMING.freshSampleMs
   const manage = current && data?.can_manage && Boolean(accessToken)
   const sampleElapsed = mockFleet.enabled
     ? Math.max(0, performance.now() - (mockFleet.vehicles.entries[0]?.receivedAtClientMs ?? performance.now()))
@@ -195,8 +196,8 @@ function HealthChecks({ data }: { data: VehicleData }) {
 function Capacity({ data, elapsedMs }: { data: VehicleData; elapsedMs: number }) {
   const cloud = data.capacity
   const device = data.diagnostics?.payload.store
-  const future = data.diagnostics && (data.diagnostics.payload.published_at_ms > data.server_time_ms + 100 ||
-    data.diagnostics.received_at_ms > data.server_time_ms + 100)
+  const future = data.diagnostics && (data.diagnostics.payload.published_at_ms > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs ||
+    data.diagnostics.received_at_ms > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs)
   const deviceAge = data.diagnostics
     ? Math.max(0, data.server_time_ms - data.diagnostics.payload.published_at_ms,
       data.server_time_ms - data.diagnostics.received_at_ms) + elapsedMs : null

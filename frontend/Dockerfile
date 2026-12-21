@@ -5,6 +5,7 @@ RUN npm ci --prefix packages/teleop-shared --no-audit
 COPY frontend/package*.json frontend/
 RUN npm ci --prefix frontend --no-audit
 COPY packages/teleop-shared/ packages/teleop-shared/
+COPY teleop-gateway/internal/gateway/timing.json teleop-gateway/internal/gateway/timing.json
 COPY frontend/ frontend/
 RUN npm --prefix frontend run build
 

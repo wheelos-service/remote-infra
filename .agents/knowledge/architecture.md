@@ -93,7 +93,7 @@ Once enrolled, the vehicle and Gateway operate across 4 zero-redundancy authenti
    - When an authorized member views or controls a vehicle, `/media-demand` returns `rtc_required = true` (`video_required` gated separately) and an inline short-lived LiveKit `media_token`, passed over `SOCK_SEQPACKET` (`FD 3`) to `vehicle_media_worker`.
 4. **L3 Remote Driving Control Lease (Redis Lease + Ephemeral Operator Ed25519 Signature)**:
    - Operator acquires a 12 s Redis lease (`POST /api/vehicles/{id}/control/acquire`) with an in-memory Ed25519 public key (`operator_public_key`) and monotonic `revision`.
-   - `ControlReceiver` on the vehicle verifies `session_id`, `vehicle_id`, `sender_id`, `revision`, `seq`/`ts`, and Ed25519 signature on every DataChannel packet (`vehicle.control.v2`) with a 300 ms watchdog before forwarding to Apollo `Guardian` / `Canbus`. See `vehicle-cyber.md` for full Cyber/Guardian/Canbus arbitration invariants.
+   - `ControlReceiver` on the vehicle verifies `session_id`, `vehicle_id`, `sender_id`, `revision`, `seq`/`ts`, and Ed25519 signature on every DataChannel packet (`vehicle.control.v2`) with a 1000 ms watchdog before forwarding to Apollo `Guardian` / `Canbus`. See `vehicle-cyber.md` for full Cyber/Guardian/Canbus arbitration invariants.
 
 ## 5. Horizontal Scaling, Load Balancing & Service Topology
 

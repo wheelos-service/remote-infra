@@ -123,7 +123,7 @@ const server = http.createServer(async (req, res) => {
       server_time_ms: nowServer(),
       timing_policy: {
         control_tick_ms: 50,
-        watchdog_pause_ms: 300,
+        watchdog_pause_ms: 1000,
         watchdog_lock_ms: 1500,
         rtc_reconnect_grace_ms: 1200,
         media_pause_grace_ms: 5000,

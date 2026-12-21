@@ -1,3 +1,4 @@
+import { TELEMETRY_TIMING } from './control-timing'
 import { z } from 'zod'
 import { organizationHeaders } from './organization-context'
 import { teleopConfig } from './teleop-config'
@@ -192,12 +193,12 @@ export function healthFreshness(data: VehicleData, elapsedMs: number): { fresh: 
   if (!health || !health.payload.sample.message || health.payload.sample.age_ms === null ||
       health.payload.sample.source_timestamp_ms === null) return { fresh: false, age: null }
   const { payload, received_at_ms: received } = health
-  const future = payload.published_at_ms > data.server_time_ms + 100 ||
-    payload.sample.source_timestamp_ms! > data.server_time_ms + 100 || received > data.server_time_ms + 100
+  const future = payload.published_at_ms > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs ||
+    payload.sample.source_timestamp_ms! > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs || received > data.server_time_ms + TELEMETRY_TIMING.healthFutureToleranceMs
   const age = Math.max(payload.sample.age_ms! + Math.max(0, data.server_time_ms - payload.published_at_ms),
     data.server_time_ms - payload.sample.source_timestamp_ms!,
     data.server_time_ms - received, 0) + Math.max(0, elapsedMs)
-  return { fresh: !future && age <= 3000 && !payload.sample.message?.components_truncated, age }
+  return { fresh: !future && age <= TELEMETRY_TIMING.healthFreshMs && !payload.sample.message?.components_truncated, age }
 }
 
 const archiveAcknowledgement = z.object({ operator_id: z.string(), acknowledged_at_ms: timestamp }).strict().nullable()
