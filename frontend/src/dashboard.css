@@ -238,6 +238,233 @@ body {
   html:has(.signed-in, .admin-shell) { scroll-padding-top: 4px; }
 }
 
+/* Shared measurements and list controls */
+.metric-strip { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); }
+.metric-strip > * { position: relative; text-align: left; padding: 16px clamp(16px, 2vw, 32px); }
+.metric-strip > * + *::before {
+  content: "";
+  position: absolute;
+  left: 0;
+  inset-block: 16px;
+  width: 1px;
+  background: var(--line);
+}
+.metric-strip > button:hover { background: var(--raised); }
+.metric-strip > button > svg { position: absolute; right: var(--gap); top: calc(50% - 9px); color: var(--quiet); }
+.metric-strip > button:hover > svg { color: var(--interactive); }
+.metric-label, .order-note, .connection, .charge, .unit-name, .selection-head, .selection-head h3, .map-notice {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.metric-label { margin-bottom: 4px; font-weight: 500; color: var(--secondary-text); }
+.metric-label svg { color: var(--quiet); }
+.metric-value { font-size: 28px; font-weight: 600; line-height: 32px; letter-spacing: -0.02em; }
+.metric-note, .order-note, .fleet-metrics p, .selection dt, .map-notice { color: var(--quiet); font-size: var(--caption); }
+.metric-note { margin-left: 12px; vertical-align: 2px; }
+.vehicle-search { position: relative; flex: 1; display: flex; align-items: center; color: var(--quiet); }
+.vehicle-search svg { pointer-events: none; }
+.vehicle-search > svg { position: absolute; left: 11px; }
+.vehicle-search input, .segments {
+  height: var(--control);
+  border: 1px solid var(--line);
+  border-radius: 4px;
+  background: var(--canvas);
+  font-size: var(--body);
+}
+.vehicle-search input { width: 100%; color: var(--ink); padding: 0 32px 0 36px; }
+.vehicle-search button { position: absolute; right: 1px; padding: 8px; }
+.vehicle-search input::-webkit-search-cancel-button { appearance: none; }
+.segments { display: flex; white-space: nowrap; }
+.segments button { padding-inline: 13px; color: var(--secondary-text); }
+.segments button + button { border-left: 1px solid var(--line); }
+.segments button:hover:enabled { background: var(--raised); }
+.segments button[aria-pressed="true"] { color: var(--interactive); background: var(--selection); box-shadow: 0 0 0 1px var(--interactive); border-radius: 3px; }
+.segments button:disabled { opacity: 0.6; }
+.connection, .charge { white-space: nowrap; }
+.connection::before, .signal {
+  content: "";
+  width: 7px;
+  height: 7px;
+  flex-shrink: 0;
+  border-radius: 50%;
+  border: 1.5px solid var(--quiet);
+}
+.connection { color: var(--quiet); font-size: var(--body); }
+.connection.online { color: var(--online); }
+.online::before, .signal.online { border-color: var(--online); background: var(--online); }
+.charge > span {
+  display: block;
+  position: relative;
+  width: 21px;
+  height: 11px;
+  border: 1px solid var(--quiet);
+  padding: 1px;
+  border-radius: 2px;
+}
+.charge > span::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  top: 2px;
+  width: 2px;
+  height: 5px;
+  background: var(--quiet);
+}
+.charge > span > span { display: block; height: 100%; background: var(--online); }
+.charge.low { color: var(--warning); }
+.charge.low > span > span { background: var(--warning); }
+
+/* Fleet workspace */
+.fleet {
+  display: flex;
+  flex-direction: column;
+  gap: var(--gap);
+  height: calc(100dvh - var(--bar) - var(--gap) * 2);
+  min-height: 640px;
+}
+.fleet-metrics { grid-template-columns: 0.8fr 1fr 1fr 1fr 1.18fr; }
+.fleet-metrics > :first-child { display: grid; align-content: center; gap: 6px; }
+.fleet-workspace { display: grid; grid-template-columns: minmax(0, 1fr) max(492px, 41%); flex: 1; min-height: 0; gap: var(--gap); }
+.fleet-directory { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
+.fleet-directory:only-child { grid-column: 1 / -1; }
+.fleet-tools { display: flex; align-items: center; flex-wrap: wrap; padding: 12px var(--gap); gap: 12px; }
+.fleet-tools .vehicle-search { min-width: 180px; }
+.fleet-directory:only-child .vehicle-search { max-width: 440px; }
+.fleet-tools button { font-size: var(--caption); }
+.map-notice { margin: 0 var(--gap) 12px; }
+.fleet-rows { scroll-padding-top: 34px; flex: 1; overflow-y: auto; overscroll-behavior: contain; }
+.vehicle-row, .row-head {
+  width: 100%;
+  display: grid;
+  padding: 0 var(--gap);
+  grid-template-columns: 1.25fr 1fr 1.2fr 1fr 0.8fr;
+  align-items: center;
+  gap: 6px;
+  text-align: left;
+  color: var(--secondary-text);
+  border-bottom: 1px solid var(--divider);
+}
+.vehicle-row { min-height: clamp(42px, 5.35vh, 58px); }
+.row-head { position: sticky; z-index: 1; top: 0; background: var(--raised); font-size: var(--caption); min-height: 34px; }
+.row-head small { font-size: inherit; color: var(--quiet); }
+.fleet-rows .speed { text-align: right; padding-right: 10px; }
+.fleet-rows .energy, .fleet-rows .age { justify-self: end; }
+.fleet-rows .expanded-column { display: none; }
+@container (width >= 920px) {
+  .fleet-directory:only-child :is(.vehicle-row, .row-head) {
+    grid-template-columns: 1.45fr 0.85fr 1.1fr 1.3fr 1.45fr 0.55fr 0.86fr 1fr 1fr;
+  }
+  .fleet-directory:only-child .expanded-column { display: block; }
+  .fleet-directory:only-child :is(.signal, .compact-offline) { display: none; }
+}
+.unit-name { color: var(--ink); min-width: 0; font-size: 14px; overflow-wrap: anywhere; padding-block: 8px; }
+.vehicle-row:hover { background: var(--raised); }
+.vehicle-row[aria-pressed="true"] { box-shadow: inset 3px 0 var(--interactive); background: var(--selection); }
+.vehicle-row[aria-pressed="true"] strong { color: var(--interactive); }
+.selection {
+  background: var(--raised);
+  padding: var(--gap);
+  display: grid;
+  gap: 14px;
+  font-size: var(--caption);
+  color: var(--secondary-text);
+  border-top: 1px solid var(--line);
+}
+.selection-head { gap: 14px; flex-wrap: wrap; }
+.selection h3 { color: var(--ink); font-size: 16px; }
+.selection h3 svg { color: var(--interactive); }
+.selection-data { display: grid; grid-template-columns: repeat(4, 1fr); }
+.selection-data > div + div { padding-left: var(--gap); border-left: 1px solid var(--line); }
+.selection-data dt { display: flex; align-items: center; gap: 5px; }
+.selection-data dd { font-weight: 600; color: var(--ink); font-size: 18px; margin-top: 2px; }
+.selection-data small { color: var(--secondary-text); font-weight: 400; font-size: var(--caption); }
+.selection-actions { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.selection-actions > div { flex: 1; min-width: 148px; }
+
+@container (width < 1140px) {
+  .metric-strip > * { padding: 12px 14px; }
+  .metric-note { margin-left: 8px; }
+  .metric-strip button > svg { display: none; }
+  .metric-value { font-size: 24px; }
+}
+@container (width < 960px) {
+  .fleet { height: auto; min-height: auto; }
+  .fleet-workspace { grid-template-columns: minmax(0, 1fr); }
+  .fleet-rows { max-height: 56dvh; flex: auto; }
+  .metric-note { display: block; margin: 4px 0 0; }
+}
+@container (width < 740px) {
+  .metric-strip { grid-template-columns: 1fr 1fr; }
+  .fleet-metrics > :first-child { grid-column: 1 / -1; display: flex; align-items: center; justify-content: space-between; }
+  .fleet-metrics > * + * { border-top: 1px solid var(--divider); }
+  .fleet-metrics > :nth-child(even)::before { display: none; }
+  .metric-note { display: inline; }
+  .metric-label { font-size: var(--caption); }
+}
+@container (width < 478px) {
+  .metric-strip > * { padding: 10px; }
+  .metric-note { display: block; }
+  .segments { flex: 1; }
+  .segments button { flex: 1; }
+  .vehicle-row, .row-head { grid-template-columns: 1.2fr 1fr 1.2fr 0.9fr; font-size: var(--caption); }
+  .fleet-rows .speed { display: none; }
+  .vehicle-row .charge > span { display: none; }
+  .unit-name { font-size: var(--body); gap: 5px; }
+  .selection-data > div + div { padding-left: 8px; }
+  .selection-data dd { font-size: var(--heading); }
+  .selection-data .charge > span { display: none; }
+  .selection-actions > div { min-width: 100%; }
+  .selection-actions button { flex: 1; }
+}
+@media (height <= 830px) {
+  .selection { gap: 9px; padding-block: 12px; }
+  .fleet-metrics > * { padding-block: 10px; }
+  .fleet-tools { padding-block: 8px; }
+}
+
+/* Metric map */
+.map-panel { container: map / inline-size; display: flex; flex-direction: column; overflow: hidden; }
+.map-version { color: var(--quiet); font-size: var(--caption); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.map-body { position: relative; display: flex; flex-direction: column; flex: 1; }
+.map-toolbar { display: contents; }
+@container map (width < 580px) {
+  .map-toolbar { display: flex; padding: 6px 10px; align-items: center; justify-content: space-between; background: var(--map); }
+  .map-toolbar > * { position: static; }
+  .map-toolbar .map-tools { flex-direction: row; }
+  .map-tools button + button { border-top: 0; border-left: 1px solid var(--line); }
+  .map-layers[open] div { position: absolute; left: 10px; bottom: 44px; background: var(--panel); border: 1px solid var(--line); }
+}
+@container map (width < 360px) {
+  .map-layers summary span { display: none; }
+}
+.map-canvas { position: relative; overflow: hidden; flex: 1; background: var(--map); cursor: grab; touch-action: none; }
+.map-canvas:active { cursor: grabbing; }
+.vehicle-marker { cursor: pointer; }
+.vehicle-marker:focus { outline: none; }
+.vehicle-marker:focus-visible .marker-outline, .vehicle-marker:hover .marker-outline { stroke: var(--ink); stroke-width: 3px; }
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 20px;
+  border-top: 1px solid var(--divider);
+  padding: 11px var(--gap);
+  font-size: var(--caption);
+  color: var(--secondary-text);
+}
+.legend span { display: flex; align-items: center; gap: 7px; }
+.legend i { width: 8px; height: 8px; border-radius: 50%; }
+.legend span:last-child i { border: 1px dashed var(--quiet); }
+
+@container (width < 960px) {
+  .map-panel { height: clamp(430px, 55dvh, 600px); }
+}
+@container (width < 478px) {
+  .map-panel .pane-header { flex-wrap: wrap; gap: 6px; }
+  .map-version { order: 1; width: 100%; }
+  .legend { gap: 6px 12px; }
+}
+
 /* Directories */
 .directory, .monitor-detail, .driving, .alert-center, .task-center { display: grid; gap: var(--gap); min-width: 0; grid-template-columns: minmax(0, 1fr); }
 .page-title, .directory-tools { display: flex; flex-wrap: wrap; gap: 12px; align-items: center; }

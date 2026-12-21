@@ -108,8 +108,8 @@ export function fleetMetrics(rows: OverviewVehicle[], data: Record<string, Vehic
 }
 
 export function markerColor(row: OverviewVehicle) {
-  return !row.online ? '#94a3b8' : row.health === 'fault' ? '#fb7185'
-    : !row.localizationFresh || row.health !== 'ok' ? '#fbbf24' : '#38bdf8'
+  return !row.online ? 'var(--quiet)' : row.health === 'fault' ? 'var(--fault)'
+    : !row.localizationFresh || row.health !== 'ok' ? 'var(--warning)' : 'var(--normal)'
 }
 
 export interface MapViewport { x: number; y: number; width: number; height: number }
@@ -124,18 +124,38 @@ export function screenPoint(position: { x: number; y: number }, view: MapViewpor
   return { x: width / 2 + (position.x - view.x) * width / view.width, y: height / 2 - (position.y - view.y) * height / view.height }
 }
 
+export const markerSize = { width: 124, height: 26 } as const
+
 // Keep labels separate without moving the actual vehicle position.
 export function markerLabels(rows: OverviewVehicle[], view: MapViewport, width: number, height: number, selected: string) {
+  const { width: w, height: h } = markerSize
+  // The toolbar sits below the map in narrow panels (see .map-toolbar).
+  const overlay = width >= 580
   const occupied: { x: number; y: number }[] = []
-  return [...rows].filter((row) => row.position).sort((a, b) =>
-    Number(b.id === selected) - Number(a.id === selected) || a.id.localeCompare(b.id)).map((row) => {
-    const position = screenPoint(row.position!, view, width, height)
+  const points = rows.filter(row => row.position).map(row => ({
+    row, position: screenPoint(row.position!, view, width, height),
+  })).sort((a, b) => Number(b.row.id === selected) - Number(a.row.id === selected) ||
+    a.position.y - b.position.y || a.row.id.localeCompare(b.row.id))
+  return points.map(({ row, position }) => {
     if (position.x < -20 || position.x > width + 20 || position.y < -20 || position.y > height + 20) {
       return { row, position, label: undefined }
     }
-    const offsets = [[18, -30], [18, 12], [-122, -30], [-122, 12], [18, -64], [18, 46]]
-    const label = offsets.map(([x, y]) => ({ x: Math.max(4, Math.min(width - 110, position.x + x)), y: Math.max(4, Math.min(height - 25, position.y + y)) }))
-      .find((candidate) => occupied.every((previous) => Math.abs(candidate.x - previous.x) >= 112 || Math.abs(candidate.y - previous.y) >= 27))
+    // Work outwards from each anchor. Reserve room for the labels AND the other vehicle symbols.
+    const offset = Math.min(48, Math.max(22, width / 2 - w - 6))
+    const left = position.x - offset - w, right = position.x + offset
+    const sides = position.x < width / 2 ? [left, right] : [right, left]
+    const candidates = [0, -36, 36, -72, 72, -108, 108].flatMap(dy =>
+      sides.map(x => ({ x, y: position.y - h / 2 + dy })))
+    // On phones there may be no room at either side, even for the selected vehicle.
+    const center = Math.max(5, Math.min(width - w - 5, position.x - w / 2))
+    candidates.push({ x: center, y: position.y - 24 - h }, { x: center, y: position.y + 24 })
+    const label = candidates.find(({ x, y }) =>
+      x >= 5 && x + w + 5 <= width && y >= 5 && y + h + 5 <= height &&
+      (!overlay || (x > 88 || y > 58) && (x + w < width - 56 || y + h < height - 132) &&
+        (x > 145 || y + h < height - 54)) &&
+      occupied.every(prev => Math.abs(x - prev.x) >= w + 8 || Math.abs(y - prev.y) >= h + 6) &&
+      points.every(({ position: point }) =>
+        Math.abs(x + w / 2 - point.x) >= w / 2 + 20 || Math.abs(y + h / 2 - point.y) >= h / 2 + 20))
     if (label) occupied.push(label)
     return { row, position, label }
   })
