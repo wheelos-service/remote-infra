@@ -1,9 +1,11 @@
 import React, { useEffect, useRef, useState } from 'react'
-import { Link } from 'react-router'
+import { OperationsShell } from '../features/layout/OperationsLayout'
+import { DebugSection } from '../features/layout/DebugView'
+import { Link, useNavigate } from 'react-router'
 import { Car, Users, ShieldCheck, Plus, Search, RefreshCw, ArrowLeft, LogOut, Copy } from 'lucide-react'
 import { useAuth } from '../app/AuthProvider'
 import {
-  adminErrorMessage, createAdminPerson, createAdminVehicle, fetchAdminContext, fetchAdminPeople,
+  AdminApiError, adminErrorMessage, createAdminPerson, createAdminVehicle, fetchAdminContext, fetchAdminPeople,
   fetchAdminVehicles, saveAdminAssignment, type AdminContext, type Assignment, type ManagedPerson, type ManagedVehicle,
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
@@ -14,9 +16,9 @@ import {
   fetchRegistrationLink, type RegistrationLink,
 } from '../lib/admin-api'
 
-const fieldClass = 'w-full rounded-lg border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-400/20'
-const buttonClass = 'inline-flex items-center justify-center gap-2 rounded-lg border border-slate-600 px-3 py-2 text-sm transition hover:border-sky-400 hover:bg-slate-800 focus-visible:outline focus-visible:outline-2 focus-visible:outline-sky-400 disabled:cursor-not-allowed disabled:opacity-40'
-const primaryButtonClass = `${buttonClass} border-sky-500 bg-sky-600 font-medium text-white hover:bg-sky-500`
+const fieldClass = 'w-full rounded border border-slate-700 bg-slate-950 px-3 py-2 text-sm text-slate-100 outline-none focus:border-sky-400 focus:ring-2 focus:ring-sky-400/20'
+const buttonClass = 'action inline-flex'
+const primaryButtonClass = 'action primary inline-flex'
 type AdminTab = 'vehicles' | 'people' | 'permissions'
 const adminTabs = [
   { id: 'vehicles', label: '车辆管理', icon: Car },
@@ -60,8 +62,8 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit }: {
     <p className="font-medium">{search ? '没有匹配的记录' : tab === 'vehicles' ? '还没有登记车辆' : '还没有组织人员'}</p>
     <p className="mt-2 text-sm text-slate-400">{search ? '尝试其他名称或编号，或清空搜索。' : tab === 'vehicles' ? '填写车辆名称和车端生成的机器码，完成注册。' : '填写用户名和角色，复制注册链接发送给用户。'}</p>
   </div>
-  return <div className="overflow-x-auto rounded-xl border border-slate-800">
-    <table className="w-full min-w-[700px] text-left text-sm">
+  return <div className="overflow-x-auto pane">
+    <table className="data-table responsive-table admin-table">
       <caption className="sr-only">{tab === 'vehicles' ? '车辆登记列表' : tab === 'people' ? '组织人员列表' : '人员权限列表'}</caption>
       <thead className="bg-slate-900 text-xs text-slate-400"><tr>
         <th scope="col" className="px-5 py-3">{tab === 'vehicles' ? '车辆 / 唯一编号' : '人员'}</th>
@@ -88,11 +90,24 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit }: {
 }
 
 function DirectoryStatus({ value }: { value: string }) {
-  return <span className={`inline-flex rounded-full px-2 py-1 text-xs ${value === 'active' ? 'bg-emerald-500/10 text-emerald-300' : 'bg-slate-800 text-slate-300'}`}>{value === 'active' ? '已启用' : value === 'disabled' ? '已停用' : value}</span>
+  return <span className={`connection ${value === 'active' ? 'online' : ''}`}>{value === 'active' ? '已启用' : value === 'disabled' ? '已停用' : value}</span>
 }
 
-export function AdminNotice({ error }: { error: string }) {
-  return <p role="alert" className="break-words text-sm text-red-300">{error}</p>
+type AdminFailure = AdminApiError | string
+
+function adminFailure(cause: unknown): AdminFailure {
+  return cause instanceof AdminApiError ? cause : adminErrorMessage(cause)
+}
+
+export function AdminNotice({ error }: { error: AdminFailure }) {
+  const message = typeof error === 'string' ? error
+    : error.status && error.status >= 500 ? '管理服务暂不可用。请刷新列表核实提交结果后再重试。' : error.message
+  return <>
+    <p role="alert" className="break-words text-sm text-red-300">{message}</p>
+    {error instanceof AdminApiError && (error.code || error.status || error.requestId) && <DebugSection title="管理请求">
+      <p>{error.status && `HTTP ${error.status} `}{error.code}{error.requestId && ` · request_id: ${error.requestId}`}</p>
+    </DebugSection>}
+  </>
 }
 
 export function RoleRangeFields({ role, scope, vehicleIds, vehicles, onRole, onScope, onVehicles, platformAdmin = true }: {
@@ -268,7 +283,7 @@ export function OnboardingForms({ platformAdmin, disabled, onSubmit, kind }: {
   </section>
 }
 
-export function OnboardingOperations({ operations, busy, onRetry, onTicket, onRegistrationLink }: {
+export function OnboardingOperations({ operations, busy, onRetry, onRegistrationLink }: {
   operations: OnboardingOperation[]; busy: boolean
   onRetry: (id: string) => void; onTicket: (id: string) => void
   onRegistrationLink?: (id: string) => void
@@ -278,10 +293,13 @@ export function OnboardingOperations({ operations, busy, onRetry, onTicket, onRe
     {!operations.length && <p>暂无接入任务。</p>}
     {operations.map(operation => <article key={operation.id} className="space-y-2 break-words rounded border border-slate-700 p-3 text-sm">
       <p>{operation.name} · {operation.kind === 'person' ? '人员' : '车辆'} · {onboardingStatusLabel(registrationLinkAvailable(operation) ? 'awaiting_registration' : operation.status)}</p>
-      <details className="text-xs text-slate-400"><summary className="cursor-pointer">诊断详情</summary><p className="mt-2">operation_id: {operation.id} · stage: {operation.stage} · {operation.created_at}</p></details>
+      <p className="text-xs text-slate-400">接入任务 ID：{operation.id} · {operation.created_at}</p>
+      <DebugSection title={`接入任务 · ${operation.name}`}>
+        <p>operation_id: {operation.id} · stage: {operation.stage} · {operation.created_at}</p>
+        {operation.error_code && <p>诊断代码: {operation.error_code}</p>}
+      </DebugSection>
       {operation.email && <p>{operation.email}</p>}
       {operation.vehicle_id && <p>车辆 ID: {operation.vehicle_id}</p>}
-      {operation.error_code && <p>诊断代码: {operation.error_code}</p>}
       {operation.error_code === 'REGISTRATION_EXPIRED' && <p>链接已过期，请重新添加此用户名以生成新链接。</p>}
       {registrationLinkAvailable(operation) && <button className={primaryButtonClass} disabled={busy} onClick={() => onRegistrationLink?.(operation.id)}><Copy size={14} aria-hidden="true" />复制注册链接</button>}
       {operation.kind === 'person' && operation.status === 'completed' && <p>{operation.email ? '账号设置邀请已处理。' : '用户已在 Casdoor 完成注册。'}</p>}
@@ -348,7 +366,7 @@ export function DeviceEnrollmentPanel({ orgId, token, disabled, onDirectoryChang
   const [result, setResult] = useState<{ orgId: string; token: string; code: string; name: string; record: DeviceEnrollment }>()
   const [name, setName] = useState('')
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<AdminFailure>('')
   const [, setClock] = useState(0)
   const request = useRef<AbortController | undefined>(undefined)
   const scope = useRef({ orgId, token, code: userCode, name, disabled })
@@ -382,7 +400,7 @@ export function DeviceEnrollmentPanel({ orgId, token, disabled, onDirectoryChang
       if (next.operation_id) onOperationFound?.(next.operation_id)
       if (refresh) onDirectoryChange()
     } catch (cause) {
-      if (current()) setError(adminErrorMessage(cause))
+      if (current()) setError(adminFailure(cause))
     } finally {
       if (current()) { request.current = undefined; setBusy(false) }
     }
@@ -435,7 +453,7 @@ export function DeviceEnrollmentPanel({ orgId, token, disabled, onDirectoryChang
       <p role="status">{status || '未知状态，不能审批'}</p>
       {record.recovery && <p>恢复已有车辆凭据，保留原车辆和组织绑定。</p>}
       {record.vehicle_id && <p>已绑定车辆 ID：<span className="break-all font-mono">{record.vehicle_id}</span></p>}
-      {record.error_code && <p>诊断代码：{record.error_code}</p>}
+      {record.error_code && <DebugSection title="车辆登记">诊断代码：{record.error_code}</DebugSection>}
       {record.operation_id && <div className="space-y-1">
         <p className="break-all">接入任务 ID：{record.operation_id}</p>
         <p className="text-slate-400">在下方“接入与邀请进度”中按此任务 ID 核对状态；失败时使用“重试失败任务”，无需重新批准申请。</p>
@@ -473,7 +491,7 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
 }) {
   const [operations, setOperations] = useState<OnboardingOperation[]>([])
   const [busy, setBusy] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<AdminFailure>('')
   const [notice, setNotice] = useState('')
   const [revision, setRevision] = useState(0)
   const [ticket, setTicket] = useState<{ value: InstallationTicket; vehicleId: string; operationId: string }>()
@@ -508,7 +526,7 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
         if (changed) directoryChange.current()
         if (next.some(onboardingNeedsPolling)) timer = setTimeout(() => void load(), 3000)
       } catch (cause) {
-        if (!controller.signal.aborted) setError(adminErrorMessage(cause))
+        if (!controller.signal.aborted) setError(adminFailure(cause))
       }
     }
     void load()
@@ -547,7 +565,7 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
       await operation(controller.signal)
       return !controller.signal.aborted
     } catch (cause) {
-      if (!controller.signal.aborted) setError(adminErrorMessage(cause))
+      if (!controller.signal.aborted) setError(adminFailure(cause))
       return false
     } finally {
       if (!controller.signal.aborted) { inFlight.current = false; setBusy(false); setRevision(value => value + 1) }
@@ -607,6 +625,7 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
 }
 
 export default function Admin() {
+  const navigate = useNavigate()
   const auth = useAuth()
   const [context, setContext] = useState<AdminContext>()
   const orgId = auth.organizationId
@@ -616,7 +635,7 @@ export default function Admin() {
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [ready, setReady] = useState(false)
-  const [error, setError] = useState('')
+  const [error, setError] = useState<AdminFailure>('')
   const [notice, setNotice] = useState('')
   const [revision, setRevision] = useState(0)
   const [contextRevision, setContextRevision] = useState(0)
@@ -633,7 +652,7 @@ export default function Admin() {
       if (controller.signal.aborted) return
       setContext(result)
     }).catch(cause => {
-      if (!controller.signal.aborted) setError(adminErrorMessage(cause))
+      if (!controller.signal.aborted) setError(adminFailure(cause))
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [auth.accessToken, contextRevision])
@@ -649,7 +668,7 @@ export default function Admin() {
       if (controller.signal.aborted) return
       setPeople(nextPeople); setVehicles(nextVehicles); setReady(true)
     }).catch(cause => {
-      if (!controller.signal.aborted) setError(adminErrorMessage(cause))
+      if (!controller.signal.aborted) setError(adminFailure(cause))
     }).finally(() => { if (!controller.signal.aborted) setLoading(false) })
     return () => controller.abort()
   }, [orgId, auth.accessToken, revision])
@@ -662,7 +681,7 @@ export default function Admin() {
       setReady(false)
       setRevision(value => value + 1)
     } catch (cause) {
-      setError(adminErrorMessage(cause))
+      setError(adminFailure(cause))
       // Even a lost response may have committed; refresh without claiming success.
       setReady(false)
       setRevision(value => value + 1)
@@ -670,24 +689,21 @@ export default function Admin() {
   }
   const token = auth.accessToken
   const changeTab = (next: AdminTab) => { setTab(next); setQuery('') }
-  return <main className="min-h-screen bg-slate-950 text-slate-100">
-    <header className="border-b border-slate-800 bg-slate-900/70 px-4 py-5 sm:px-8">
-      <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-      <div className="flex items-center gap-3"><span className="rounded-xl bg-sky-500/10 p-3 text-sky-300"><ShieldCheck size={24} aria-hidden="true" /></span><div>
-        <h1 className="text-xl font-semibold">组织管理</h1><p className="mt-1 text-xs text-slate-400">WheelOS · 人员、车辆与访问权限</p>
-      </div></div>
-      <nav className="flex flex-wrap items-center gap-4 text-sm text-slate-300">
-        <Link className="inline-flex items-center gap-1 hover:text-sky-300" to="/"><ArrowLeft size={14} aria-hidden="true" />返回运营平台</Link>
-        {token && <button className={buttonClass} disabled={saving} onClick={auth.signOut}><LogOut size={14} aria-hidden="true" />退出登录</button>}
-      </nav>
+  return <OperationsShell activeSection="admin" busy={auth.controlBusy || saving} adminHref="#/admin"
+    onChangeSection={page => navigate('/?page=' + page)} topBar={<>
+      <h1 className="text-base font-semibold">组织管理</h1>
+      <div className="session">
+        <Link className="inline-flex items-center gap-1" to="/"><ArrowLeft size={16} aria-hidden="true" />返回运营平台</Link>
+        {token && <button className={buttonClass} disabled={saving} onClick={auth.signOut}><LogOut size={16} aria-hidden="true" />退出登录</button>}
       </div>
-    </header>
-    <div className="mx-auto max-w-7xl space-y-6 px-4 py-6 sm:px-8">
+    </>}>
+    <DebugSection title="管理环境">{token ? '组织管理' : '未登录'}</DebugSection>
+    <div className="mx-auto max-w-7xl space-y-5">
     {(auth.error || error) && <AdminNotice error={auth.error || error} />}
     {token && error && !context && <button className={buttonClass} disabled={loading} onClick={() => setContextRevision(value => value + 1)}>重新加载管理权限</button>}
-    {!token && !auth.loading && <section className="mx-auto max-w-lg rounded-2xl border border-slate-800 bg-slate-900/60 p-8 text-center">
-      <ShieldCheck className="mx-auto mb-4 text-sky-300" size={36} aria-hidden="true" /><h2 className="text-lg font-medium">登录组织管理</h2>
-      <p className="my-4 text-sm text-slate-400">请先登录；仅平台管理员或获授权组织管理员可访问。普通用户无管理权限。</p>
+    {!token && !auth.loading && <section className="access-panel">
+      <ShieldCheck className="text-sky-300" size={36} aria-hidden="true" /><h2 className="text-lg font-medium">登录组织管理</h2>
+      <p className="text-sm text-slate-400">请先登录；仅平台管理员或获授权组织管理员可访问。普通用户无管理权限。</p>
       <p className="mb-4 text-xs text-slate-500">通过 Casdoor 安全登录，使用组织分配的账号。</p>
       <button className={primaryButtonClass} onClick={() => void auth.signIn()}>管理员登录</button>
     </section>}
@@ -701,7 +717,7 @@ export default function Admin() {
       }}>
         {auth.organizations.map(org => <option key={org.org_id} value={org.org_id}>{org.name}</option>)}
       </select></label>
-      <span className="rounded-full bg-sky-500/10 px-3 py-1 text-xs text-sky-200">{context.platform_admin ? '平台管理员' : '组织管理员'}</span>
+      <span className="text-sm text-sky-200">{context.platform_admin ? '平台管理员' : '组织管理员'}</span>
       </div>
       {!context.organizations.length && <p>当前账号没有可管理的组织。</p>}
       {orgId && context.organizations.some(org => org.org_id === orgId) && <>
@@ -749,7 +765,7 @@ export default function Admin() {
             onDirectoryChange={() => setRevision(value => value + 1)}>
             {ready && tab !== 'permissions' && <AdminDirectory tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
           </OnboardingManager>}
-          {ready && (tab === 'permissions' || !context.onboarding_enabled) && <div className="rounded-xl border border-slate-800 bg-slate-900/40 p-5">
+          {ready && (tab === 'permissions' || !context.onboarding_enabled) && <div className="pane p-5">
         <AdminForms key={orgId + ':' + revision + ':' + editingUserId + ':' + tab} platformAdmin={context.platform_admin} people={people} vehicles={vehicles}
           section={tab} initialUserId={editingUserId}
           onboardingEnabled={context.onboarding_enabled}
@@ -771,5 +787,5 @@ export default function Admin() {
       </>}
     </>}
     </div>
-  </main>
+  </OperationsShell>
 }
