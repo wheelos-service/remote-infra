@@ -9,13 +9,16 @@ const nextGearAction = {P: 'gear_neutral', N: 'gear_drive', D: 'gear_reverse', R
 type TriggerControls = {
     standardMapping?: GamepadMapping;
     currentGear?: () => keyof typeof nextGearAction | undefined;
+    resetBlocker?: () => string;
+    resetGuardian?: () => void;
+    takeover?: () => void;
     toggleControl?: () => void;
     canDrive?: () => boolean;
 };
 
 export type GamepadMapping = {
     axisX: number; axisY: number; invertX: boolean; invertY: boolean;
-    emergencyButton: number;
+    emergencyButton: number; resetButton: number; takeoverButton: number;
     upButton: number; downButton: number; leftButton: number; rightButton: number;
     gearCycleButton: number; requestControlButton: number;
     parkButton: number; autoEnterButton: number; autoExitButton: number;
@@ -23,7 +26,7 @@ export type GamepadMapping = {
 
 export const defaultGamepadMapping: GamepadMapping = {
     axisX: 0, axisY: 3, invertX: false, invertY: false,
-    emergencyButton: 1,
+    emergencyButton: 1, resetButton: 2, takeoverButton: 5,
     upButton: 12, downButton: 13, leftButton: 14, rightButton: 15,
     gearCycleButton: 6, requestControlButton: 7,
     parkButton: 0,
@@ -37,14 +40,14 @@ export type GamepadView = {
     pad: Pad | null;
     confirmed: boolean;
     message: string;
-    validation: string;
+    validation: string; resetProgress: number; neutral: boolean;
 };
 
 export function validateMapping(mapping: GamepadMapping, pad: Pad): string {
     const axes = [mapping.axisX, mapping.axisY];
     const directions = [mapping.upButton, mapping.downButton, mapping.leftButton, mapping.rightButton];
     const actions = Object.keys(vehicleActionButtons).map(key => mapping[key as keyof typeof vehicleActionButtons]);
-    actions.push(mapping.requestControlButton);
+    actions.push(mapping.requestControlButton, mapping.resetButton, mapping.takeoverButton);
     const buttons = [mapping.emergencyButton, ...directions, ...actions];
     if (axes.some(index => !Number.isInteger(index) || index < -1 || index >= pad.axes.length) ||
         directions.some(index => !Number.isInteger(index) || index < -1) ||
@@ -79,6 +82,26 @@ export class GamepadInput {
     private previousActions = new Set<(typeof vehicleActionButtons)[keyof typeof vehicleActionButtons]>();
     private requestHeld = true;
 
+    private emergencyHeld = false;
+    private resetStart?: number;
+    private lastPoll = -Infinity;
+    private shortcutArmed = false;
+    private dashboardHeld = false;
+    private neutral = false;
+
+    holdDashboardReset(held: boolean): void {
+        if (held && !this.dashboardHeld && this.resetStart !== undefined) this.cancelShortcuts();
+        this.dashboardHeld = held;
+        if (!held) this.resetStart = undefined;
+    }
+
+    private cancelShortcuts(): void {
+        this.shortcutArmed = false;
+        this.resetStart = undefined;
+        this.dashboardHeld = false;
+        this.neutral = false;
+    }
+
     constructor(private readonly input: ControlInput, private readonly onView: (view: GamepadView) => void,
         private readonly propulsionDirection: () => -1 | 0 | 1 = () => 0,
         private readonly supportsDriving: () => boolean = () => true,
@@ -89,7 +112,8 @@ export class GamepadInput {
     private report(): void {
         this.onView({devices: this.devices, selectedIndex: this.selectedIndex, pad: this.pad,
             confirmed: this.confirmed, message: this.message,
-            validation: this.validation,
+            validation: this.validation, neutral: this.neutral,
+            resetProgress: this.resetStart === undefined ? 0 : (performance.now() - this.resetStart) / 1000,
         });
     }
 
@@ -113,6 +137,7 @@ export class GamepadInput {
     }
 
     confirmMapping(confirmed: boolean): void {
+        this.cancelShortcuts();
         this.disarm(confirmed ? '映射已确认' : '请先检测并确认映射');
         this.requestHeld = true;
         this.confirmed = Boolean(confirmed && this.pad && !validateMapping(this.mapping, this.pad));
@@ -126,6 +151,7 @@ export class GamepadInput {
     }
 
     unavailable(message: string): void {
+        this.cancelShortcuts();
         this.disarm(message);
         this.pad = null;
         this.devices = [];
@@ -135,6 +161,7 @@ export class GamepadInput {
     }
 
     resetTriggerEdge(): void {
+        this.cancelShortcuts();
         // Browsers can suspend polling in the background and miss the start of a press.
         this.requestHeld = true;
     }
@@ -160,6 +187,7 @@ export class GamepadInput {
         }
         const identity = JSON.stringify([pad.index, pad.id, pad.mapping, pad.axes.length, pad.buttons.length]);
         if (identity !== this.identity) {
+            this.cancelShortcuts();
             this.disarm('已识别手柄，请观察轴值和按钮编号后确认映射');
             this.identity = identity;
             this.confirmed = Boolean(firstConnection && this.mapping === this.triggers.standardMapping && pad.mapping === 'standard' &&
@@ -179,18 +207,55 @@ export class GamepadInput {
         this.requestHeld = requestPressed;
         this.validation = validateMapping(this.mapping, pad);
         if (!foreground || this.validation || !this.confirmed) {
+            this.cancelShortcuts();
             this.disarm(!foreground ? '手柄输入已暂停：页面失焦或正在编辑' : this.validation || '等待确认手柄映射');
             this.report();
             return;
         }
         const down = (index: number) => index >= 0 && pad.buttons[index].pressed;
         const emergency = down(this.mapping.emergencyButton);
+        const newEmergency = emergency && !this.emergencyHeld;
+        this.emergencyHeld = emergency;
         const axis = (index: number, invert: boolean) => index < 0 ? 0 : pad.axes[index] * (invert ? -1 : 1);
         const x = axis(this.mapping.axisX, this.mapping.invertX);
         const y = axis(this.mapping.axisY, this.mapping.invertY);
+        const now = performance.now();
+        if (now - this.lastPoll > TELEOP_TIMING.gamepadSampleTimeoutMs) this.cancelShortcuts();
+        this.lastPoll = now;
+        const reset = down(this.mapping.resetButton);
+        const takeover = down(this.mapping.takeoverButton);
+        const buttons = pad.buttons.filter(b => b.pressed).length;
+        this.neutral = Math.abs(x) <= 0.15 && Math.abs(y) <= 0.15 &&
+            !this.input.isKeyboardEnabled && buttons === Number(reset) + Number(takeover);
+        const shortcut = reset || takeover || this.dashboardHeld;
+        if (!shortcut) {
+            this.resetStart = undefined;
+            this.shortcutArmed = this.neutral;
+        }
         if (emergency && this.input.isAvailable) {
-            if (!this.input.isEmergencyLatched) this.input.emergencyStop();
+            this.cancelShortcuts();
+            if (newEmergency || !this.input.isEmergencyLatched) this.input.emergencyStop();
             this.disarm('紧急制动已触发');
+        } else if (shortcut) {
+            this.disarm('请松开按钮后再操作');
+            if (!this.shortcutArmed || !this.neutral || !this.input.isAvailable ||
+                Number(reset) + Number(takeover) + Number(this.dashboardHeld) !== 1) {
+                this.cancelShortcuts();
+            } else if (takeover && this.resetStart !== undefined) {
+                this.cancelShortcuts();
+            } else if (takeover) {
+                this.shortcutArmed = false;
+                if (!this.input.isEmergencyLatched) this.triggers.takeover?.();
+            } else if (this.triggers.resetBlocker?.()) {
+                this.cancelShortcuts();
+            } else {
+                this.resetStart ??= now;
+                if (now - this.resetStart >= 1000) {
+                    this.resetStart = undefined;
+                    this.shortcutArmed = false;
+                    this.triggers.resetGuardian?.();
+                }
+            }
         } else if (requestPressed) {
             this.disarm('会话按钮已按下');
             if (freshRequest && actions.length === 0 && !emergency) this.triggers.toggleControl?.();

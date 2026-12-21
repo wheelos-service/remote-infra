@@ -973,6 +973,12 @@ test('v2 canonical signing rejects float and conflicting pedal commands', () => 
   }
   assert.equal(new TextDecoder().decode(controlProtocol.controlSignBytes(payload)),
     `[2,"control","car-test","session-test","browser-test","${'a'.repeat(32)}",1,1,1700000000000,-100,100,0,-1]`)
+  const reset = { ...controlProtocol.neutralCommand, guardian_reset: true }
+  assert.match(new TextDecoder().decode(controlProtocol.controlSignBytes({ ...payload, command: reset })), /,0,0,0,0,"guardian_reset"\]$/)
+  for (const extra of [{ steering: 1 }, { throttle: 1 }, { direction: 1 }, { brake: 1 },
+    { gear_request: 'D', brake: 20 }, { service_brake: true, brake: 10 }, { guardian_reset: false }]) {
+    assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...reset, ...extra } }))
+  }
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, throttle: 0.1 } }))
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, throttle: 101 } }))
   assert.throws(() => controlProtocol.controlSignBytes({ ...payload, command: { ...payload.command, brake: 1 } }))
@@ -2219,7 +2225,7 @@ test('video pause selects the command from current session arbitration and prese
     expectPause('standby', standby)
     for (const args of [
       [undefined, 'COMPLETE_MANUAL'], ['REMOTE', undefined], ['REMOTE', 'AUTO_STEER_ONLY'],
-      ['AUTO', 'COMPLETE_AUTO_DRIVE'], ['EMERGENCY', 'COMPLETE_AUTO_DRIVE'],
+      ['AUTO', 'COMPLETE_AUTO_DRIVE'],
       ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 1000], ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 1000],
       ['REMOTE', 'COMPLETE_AUTO_DRIVE', 14, 0, 0, 'SAFETY_OVERRIDE_HARD_ESTOP'],
     ]) {
@@ -2230,7 +2236,10 @@ test('video pause selects the command from current session arbitration and prese
       report(undefined, 'COMPLETE_AUTO_DRIVE')
       expectPause('standby', standby)
     }
+    report('EMERGENCY', 'COMPLETE_AUTO_DRIVE')
+    expectPause('standby', standby)
     report('REMOTE', 'COMPLETE_AUTO_DRIVE')
+    expectPause('standby', standby)
     c.setCommand(emergency)
     expectPause('emergency_stop', emergency)
     report('MANUAL', 'COMPLETE_MANUAL')
@@ -3885,4 +3894,64 @@ test('H.264 capture stamp is camera and epoch bound, and a displayed frame expir
   }
   bytes[6] ^= 1
   assert.equal(decodeCaptureStamp(bytes, 2, 12345), undefined)
+})
+
+test('signed Guardian reset is one-shot, capability gated and requires a new aligned takeover', async context => {
+  const f = controllerFixture()
+  const c = f.controller
+  let wall = Date.now()
+  context.mock.method(Date, 'now', () => wall)
+  const report = (speed, error = 'REMOTE_EMERGENCY_STOP', age = 0) => {
+    const cleared = error === 'ERROR_NONE'
+    const sample = message => ({ message, source_timestamp_ms: wall - age, age_ms: age })
+    c.updateArbitration(sample({ state: cleared ? 'MANUAL' : 'EMERGENCY', error_code: error,
+      safety_override: cleared ? 'SAFETY_OVERRIDE_NONE' : 'SAFETY_OVERRIDE_HARD_ESTOP',
+      reason: cleared ? 'guardian_reset_to_standby' : 'remote_hard_estop' }),
+    sample({ speed_mps: speed, steering_percentage: 16, driving_mode: cleared ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE' }), wall)
+  }
+  const reset = { ...controlProtocol.neutralCommand, guardian_reset: true }
+  try {
+    await c.acquire()
+    f.accept()
+    report(0)
+    assert.throws(() => c.setCommand(reset))
+    const feedback = () => f.accept({ ...f.feedback(), status: 'APPLIED', reason: 'cyber_published_reset_v1' })
+    feedback()
+    c.setCommand({ ...controlProtocol.neutralCommand, brake: 100 })
+    report(0.11)
+    assert.throws(() => c.setCommand(reset))
+    report(0, 'SYSTEM_STATUS_FAULT')
+    assert.throws(() => c.setCommand(reset))
+    report(0, 'REMOTE_CMD_TIMEOUT', 2000)
+    assert.throws(() => c.setCommand(reset))
+    report(-0.1)
+    c.setCommand(reset)
+    await c.tick()
+    feedback()
+    await c.tick()
+    assert.deepEqual(f.publishedCommands, [reset, controlProtocol.neutralCommand])
+    assert.equal(c.canTakeover, false)
+    wall += 50
+    report(0, 'ERROR_NONE')
+    assert.equal(c.resetConfirmed, true)
+    assert.equal(c.handheldReady, false)
+    assert.throws(() => c.setCommand({ ...controlProtocol.neutralCommand, brake: 20 }))
+    c.setCommand({ ...controlProtocol.neutralCommand, steering: -16, brake: 20 })
+    await c.tick()
+    assert.equal(f.publishedCommands.at(-1).steering, -16)
+    assert.equal(c.handheldReady, false)
+    const drive = { ...controlProtocol.neutralCommand, throttle: 10, direction: 1 }
+    assert.throws(() => c.setCommand(drive))
+    const remote = () => {
+      const sample = message => ({ message, source_timestamp_ms: wall, age_ms: 0 })
+      c.updateArbitration(sample({ state: 'REMOTE', error_code: 'ERROR_NONE', safety_override: 'SAFETY_OVERRIDE_NONE' }),
+        sample({ driving_mode: 'COMPLETE_AUTO_DRIVE', steering_percentage: 16, speed_mps: 0 }), wall)
+    }
+    remote()
+    assert.equal(c.handheldReady, false)
+    wall += 50
+    remote()
+    assert.equal(c.handheldReady, true)
+    c.setCommand(drive)
+  } finally { await c.release() }
 })
