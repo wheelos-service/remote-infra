@@ -79,7 +79,11 @@ source changes are in commit `88c06171a62510571acf41b40bf66eb99341ed85`
 on `teleop-V1` and cover Teleop, Guardian and Canbus together. This branch
 reports `COMPLETE_AUTO_DRIVE` for both local automation and remote driving.
 The dashboard confirms takeover from fresh Guardian `REMOTE` and an engaged
-chassis mode in the same vehicle state report.
+chassis mode in the same vehicle state report. This confirmation lasts at most
+1,000 ms. The first control feedback has a 5,000 ms budget. For this branch,
+the Gateway advertises 1,500 ms for both subsequent feedback and acknowledgement
+of the oldest pending command. The dashboard reads this policy on acquisition
+and renewal, so an older Gateway can still apply its shorter deadlines.
 [Native patch against Apollo 6de50aa262](../infra/apollo/handheld-gear.patch)
 
 The four required signed v2 command values are `steering, throttle, brake,
@@ -107,7 +111,8 @@ bound and CRC-16 in the top 16 rows. Physical cameras can carry their capture
 stamps in LiveKit frame metadata matched by RTP timestamp. The browser samples
 the same authenticated monotonic clock and accounts for the request interval.
 Clock estimates expire after 15 seconds and allow 1000
-ppm drift plus timer resolution. All three stamped feeds must stay fresh for
-one second before driving becomes available. A held image expires at its
+ppm drift plus timer resolution. The browser-local frame age limit is 2,000 ms.
+All three stamped feeds must have a source age below 2,000 ms for two continuous
+seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.

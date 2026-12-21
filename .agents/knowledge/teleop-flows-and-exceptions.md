@@ -220,7 +220,7 @@ flowchart LR
 
 | 链路 | 异常场景 | 等级 | 处理逻辑 | 代码锚点 |
 | --- | --- | --- | --- | --- |
-| **F1** | 控制反馈超时（`>1000 ms` 或首次 `>5000 ms`）或 ACK 超过 `600 ms` | **L2** | `ControlSessionClient.checkDeadlines` 在消费迟到 ACK 前先判定超时，立即 `fail` 锁死会话并断开控制 Room | `frontend/src/lib/control-session-client.ts` |
+| **F1** | 控制反馈超时（默认 `≥1500 ms` 或首次 `>5000 ms`）或最早待确认指令的 ACK 等待时间达到 `1500 ms` | **L2** | `ControlSessionClient.checkDeadlines` 在消费迟到 ACK 前先判定超时，立即 `fail` 锁死会话并断开控制 Room | `frontend/src/lib/control-session-client.ts` |
 | **F1** | 重连前在途指令的 `Reliable` ACK 在 `Reconnected` 后补传到达 | **L0** | `setRtcReconnecting(false)` 保留 `pendingCommands` 并刷新 `dispatchedAt = now`，正常核销补传 ACK，不误报 `unexpected_ack` | `frontend/src/lib/control-session-client.ts` |
 | **F1** | 伪造发送者、`Unreliable` 信道、`receiver_instance_id`/`revision` 跳变、`last_rejection` | **L2/L3** | `acceptFeedback` 立即 `fail` 锁闭前端会话并要求释放重建；`CyberControlPublisher` 抑制重复 `accepted_sequence` 不误续看门狗 | `frontend/src/lib/control-session-client.ts`<br/>`apollo-base/modules/teleop/src/cyber/cyber_adapter.cc` |
 | **F2** | `vehicle.state` 超过 `12 KB` 字节上限（如 `SystemStatus` 消息过多） | **L0** | `EncodeRTCState` 优先裁剪 `system_status`/`mission_*` 并**保留 `sources["vehicle_status"]`**；前端遇 `sources_omitted` 时保留已有仲裁状态 | `apollo-base/data/sdk-kit/livekit/media_backend.cc`<br/>`apollo-base/modules/teleop/src/common/state_cache.cc`<br/>`frontend/src/pages/DrivingControlPanel.tsx` |

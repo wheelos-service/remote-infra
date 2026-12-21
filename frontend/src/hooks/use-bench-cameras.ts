@@ -59,7 +59,7 @@ export function useBenchCameras(vehicle: string, bearer: string, requested: bool
     return !document.hidden && connected && names.every(name => {
       const track = tracks[name]
       const sample = track && samples.current.get(track)
-      return sample && frames[name] === track && sample.until > now && now - sample.since >= 1000
+      return sample && frames[name] === track && sample.until > now && now - sample.since >= 2000
     })
   }, [])
   useEffect(() => {

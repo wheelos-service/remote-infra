@@ -439,7 +439,7 @@ export class ControlSessionClient {
     // teleop-V1 uses the same drive-by-wire mode for Guardian AUTO and REMOTE.
     const dbwActive = mode === 'COMPLETE_AUTO_DRIVE' || mode === 'COMPLETE_REMOTE_DRIVE'
     const chassisAge = this.sampleAge(chassis, publishedAt)
-    const limit = this.timing.feedbackTimeoutMs
+    const limit = Math.min(this.timing.feedbackTimeoutMs, CONTROL_TIMING.arbitrationMaxAgeMs)
     if (!dbwActive || chassisAge >= limit) {
       this.remoteExpiresAt = 0
       return
@@ -533,18 +533,23 @@ export class ControlSessionClient {
     }
   }
 
-  // Read the 1.1.4 clocks without running the watchdog or advancing ACKs.
+  private feedbackExpired(now: number): boolean {
+    return this.feedback
+      ? now - this.lastFeedback >= this.timing.feedbackTimeoutMs
+      : now - this.connectedAt > CONTROL_TIMING.initialFeedbackTimeoutMs
+  }
+
+  // Read the session clocks without running the watchdog or advancing ACKs.
   messageLatency(now: number) {
     if (this.state !== 'ready' && !(this.state === 'connecting' && this.timer !== undefined)) return
     const feedbackAge = now - (this.feedback ? this.lastFeedback : this.connectedAt)
-    const feedbackLimit = this.feedback ? this.timing.feedbackTimeoutMs : CONTROL_TIMING.initialFeedbackTimeoutMs
     const sendAge = this.sending ? now - this.sendStarted : 0
     const oldest = this.pendingCommands[0]
     const ackAge = oldest ? now - oldest.dispatchedAt : 0
     return {
       ageMs: Math.max(feedbackAge, sendAge, ackAge),
       overdue: this.rtcReconnecting ? now >= this.rtcReconnectDeadline
-        : feedbackAge > feedbackLimit || sendAge >= CONTROL_TIMING.sendBudgetMs || ackAge >= this.timing.ackBudgetMs,
+        : this.feedbackExpired(now) || sendAge >= CONTROL_TIMING.sendBudgetMs || ackAge >= this.timing.ackBudgetMs,
     }
   }
 
@@ -560,9 +565,7 @@ export class ControlSessionClient {
       }
       return true
     }
-    if (this.feedback
-      ? now - this.lastFeedback > this.timing.feedbackTimeoutMs
-      : now - this.connectedAt > CONTROL_TIMING.initialFeedbackTimeoutMs) {
+    if (this.feedbackExpired(now)) {
       this.fail(controlSafetyDecision('feedback_timeout').message, 'authority_or_feedback_timeout')
       return false
     }
