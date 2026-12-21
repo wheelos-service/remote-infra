@@ -8,20 +8,49 @@ export const mockVehicleNames = [
   '定位源停更', 'Monitor 故障与恢复', '离线保留快照', '重启 / 任务结果未知',
 ] as const
 
-export function createMockFleet(map: FleetMap, elapsedMs: number, startedAtMs: number, receivedAtClientMs: number): VehiclesState {
+export const yardMap: FleetMap = {
+  schema_version: 1, id: 'demo-yard', version: '园区相机演示', frame_id: 'map:demo-yard',
+  units: 'meters', bounds: [0, 0, 100, 100],
+  lanes: [{
+    id: 'yard', center: [[40, 0], [40, 56], [58, 81], [58, 100]],
+    left: [[35, 0], [35, 58], [53, 83], [53, 100]],
+    right: [[45, 0], [45, 54], [63, 79], [63, 100]],
+  }],
+}
+
+// The three local clips share a 16 s loop. Travel for 7 s, hold for 1 s, then retrace.
+export function yardSample(elapsedMs: number) {
+  const time = (elapsedMs % 16_000) / 1000
+  const phase = time % 8
+  const direction = time < 8 ? 1 : -1
+  const angle = Math.PI * Math.min(phase, 7) / 7
+  const actualGear = direction === 1 ? 'D' : 'R'
+  const requestedGear = phase < 7.5 ? actualGear : direction === 1 ? 'R' : 'D'
+  return {
+    time, actualGear, requestedGear,
+    position: { x: 40, y: 40 - direction * 28 / Math.PI * Math.cos(angle), heading: Math.PI / 2 },
+    speed: phase >= 7 ? 0 : direction * 4 * Math.sin(angle),
+    throttle: Math.max(0, Math.round(64 * Math.cos(angle))),
+    brake: phase >= 7 ? 20 : Math.max(0, Math.round(-72 * Math.cos(angle))),
+  } as const
+}
+
+export function createMockFleet(map: FleetMap, elapsedMs: number, startedAtMs: number, receivedAtClientMs: number,
+  yard?: ReturnType<typeof yardSample>): VehiclesState {
   const now = startedAtMs + elapsedMs
-  const tick = Math.floor(elapsedMs / 500)
+  const tick = Math.floor(elapsedMs / (yard ? 100 : 500))
   return {
     status: 'ready', requestFailed: false, updatedAtWallMs: now,
-    entries: mockVehicleNames.map((name, index) => {
+    entries: (yard ? [yardMap.version] : mockVehicleNames).map((name, index) => {
       const vehicle = `sim-${String(index + 1).padStart(3, '0')}`
       const offline = index === 6
       const sampleTime = offline ? startedAtMs - 20_000 : now
       const generation = index === 7 ? Math.floor(elapsedMs / 30_000) : 0
       const sequence = offline ? 1 : index === 7 ? tick % 60 + 1 : tick + 1
       const points = map.lanes[index % map.lanes.length].center
-      const speed = index === 1 || offline ? 0 : index === 2 ? 1 : 2
-      const position = lanePosition(points, 10 * index + (offline || index === 4 ? 0 : elapsedMs / 1000 * speed))
+      const speed = yard?.speed ?? (index === 1 || offline ? 0 : index === 2 ? 1 : 2)
+      const position = yard?.position ?? lanePosition(points, 10 * index + (offline || index === 4 ? 0 : elapsedMs / 1000 * speed))
+      const gear = yard?.actualGear ?? (speed === 0 ? 'P' : index === 2 ? 'R' : 'D')
       const stale = index === 4
       return {
         ...vehicleEntrySchema.parse({
@@ -34,10 +63,10 @@ export function createMockFleet(map: FleetMap, elapsedMs: number, startedAtMs: n
               age_ms: 0, source_timestamp_ms: sampleTime, source_sequence: sequence,
               message: {
                 speed_mps: speed,
-                gear_location: speed === 0 ? 'GEAR_PARKING' : index === 2 ? 'GEAR_REVERSE' : 'GEAR_DRIVE',
-                driving_mode: 'COMPLETE_AUTO_DRIVE', battery_soc_percentage: index === 3 ? 12 : 85 - index * 3,
-                steering_percentage: 0, throttle_percentage: speed ? 10 : 0,
-                brake_percentage: speed ? 0 : 20, parking_brake: speed === 0, error_code: index === 3 ? 1 : 0,
+                gear_location: gear === 'P' ? 'GEAR_PARKING' : gear === 'R' ? 'GEAR_REVERSE' : 'GEAR_DRIVE',
+                driving_mode: yard ? 'COMPLETE_MANUAL' : 'COMPLETE_AUTO_DRIVE', battery_soc_percentage: index === 3 ? 12 : 85 - index * 3,
+                steering_percentage: 0, throttle_percentage: yard?.throttle ?? (speed ? 10 : 0),
+                brake_percentage: yard?.brake ?? (speed ? 0 : 20), parking_brake: gear === 'P', error_code: index === 3 ? 1 : 0,
               },
             },
             localization: {

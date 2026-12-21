@@ -29,6 +29,7 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/camera-view.ts', out: 'camera-view' },
     { in: 'src/lib/bench-camera.ts', out: 'bench-camera' },
     { in: 'src/lib/camera-feed.ts', out: 'camera-feed' },
+    { in: 'src/lib/camera-state.ts', out: 'camera-state' },
     { in: 'src/lib/fleet-map.ts', out: 'fleet-map' },
     { in: 'src/lib/mock-fleet.ts', out: 'mock-fleet' },
     { in: 'src/lib/teleop-config.ts', out: 'teleop-config' },
@@ -66,6 +67,7 @@ const { CONTROL_TIMING } = await loadBundle('control-timing')
 const controlInput = await loadBundle('control-input-adapter')
 const cameraView = await loadBundle('camera-view')
 const cameraFeed = await loadBundle('camera-feed')
+const { cameraInstruments, cameraSample, decodeCameraState, displayChassisDeadline } = await loadBundle('camera-state')
 const fleetMap = await loadBundle('fleet-map')
 const mockFleet = await loadBundle('mock-fleet')
 const dashboard = await loadBundle('dashboard-data')
@@ -210,6 +212,37 @@ test('lane sampling follows arc length and rejects zero-length routes and invali
   assert.throws(() => fleetMap.lanePosition([[1, 1], [1, 1]], 0))
 })
 
+test('yard preview follows the clips through acceleration, braking, a pending shift and reverse', () => {
+  const { yardMap, yardSample } = mockFleet
+  fleetMap.fleetMapSchema.parse(yardMap)
+  const started = 1_793_333_000_000
+  function at(ms) {
+    const sample = yardSample(ms)
+    const fleet = mockFleet.createMockFleet(yardMap, ms, started, ms, sample)
+    assert.equal(fleet.entries.length, 1)
+    const row = fleetOverview.overviewVehicle(fleet.entries[0], undefined, yardMap, ms)
+    assert.equal(row.gear, sample.actualGear)
+    assert.equal(row.speed, sample.speed * 3.6)
+    assert.deepEqual(row.position, sample.position)
+    return { ...row, request: sample.requestedGear }
+  }
+  const start = at(0)
+  assert.deepEqual(start.pedals, { throttle: 64, brake: 0 })
+  assert.equal(at(3500).speed, 14.4)
+  assert.deepEqual(at(6900).pedals, { throttle: 0, brake: 72 })
+  const shift = at(7600)
+  assert.equal(shift.speed, 0)
+  assert.equal(shift.gear, 'D')
+  assert.equal(shift.request, 'R')
+  assert.deepEqual(shift.position, at(8000).position)
+  const reverse = at(11500)
+  assert.equal(reverse.request, 'R')
+  assert.equal(reverse.gear, 'R')
+  assert.equal(reverse.speed, -14.4)
+  assert.ok(reverse.position.y < shift.position.y)
+  assert.deepEqual(yardSample(16000), yardSample(0))
+})
+
 test('dynamic fleet uses actual map coordinates with independent fresh, stale, offline and restarted streams', () => {
   const started = 1_793_333_000_000
   const before = mockFleet.createMockFleet(demoMap, 0, started, 0)
@@ -296,6 +329,134 @@ test('backup alert/task adapters preserve recovery and unknown outcomes and hand
   assert.match(dashboard.dashboardDetails(undefined).diagnosis, /不能推断健康/)
   assert.deepEqual(dashboard.dashboardAlerts({}), [])
   assert.deepEqual(dashboard.dashboardTasks({}), [])
+})
+
+test('chassis pedals distinguish zero, missing and out-of-range values independently', () => {
+  const read = (throttle, brake) => telemetry.readPedals({ throttle_percentage: throttle, brake_percentage: brake })
+  assert.deepEqual(read(0, 100), { throttle: 0, brake: 100 })
+  assert.deepEqual(read(100, 0), { throttle: 100, brake: 0 })
+  assert.deepEqual(read(21.25, 4.5), { throttle: 21.25, brake: 4.5 })
+  for (const missing of [undefined, null, NaN, Infinity, -1, 100.01, '0']) {
+    assert.deepEqual(read(missing, 0), { throttle: null, brake: 0 })
+    assert.deepEqual(read(37, missing), { throttle: 37, brake: null })
+  }
+  const vehicle = mockFleet.createMockFleet(demoMap, 1000, 1_793_333_000_000, 1000).entries[0]
+  const pedalsAt = now => fleetOverview.overviewVehicle(vehicle, undefined, demoMap, now).pedals
+  assert.deepEqual(pedalsAt(1000), { throttle: 10, brake: 0 })
+  assert.deepEqual(pedalsAt(7000), { throttle: null, brake: null })
+})
+
+test('HUD expiry includes transport and source age without depending on a control session', () => {
+  assert.equal(displayChassisDeadline(1000, 0, 1000, 1000, 20), 520)
+  assert.equal(displayChassisDeadline(900, 50, 1000, 1100, 20), 320)
+  assert.equal(displayChassisDeadline(975, 175, 1000, 1100, 20), 245)
+  assert.equal(displayChassisDeadline(501, 0, 1000, 1000, 20), 21)
+  assert.equal(displayChassisDeadline(500, 0, 1000, 1000, 20), 0)
+  for (const bad of [null, undefined, Infinity, NaN, '1000']) {
+    assert.equal(displayChassisDeadline(bad, 0, 1000, 1000, 20), 0)
+    assert.equal(displayChassisDeadline(1000, bad, 1000, 1000, 20), 0)
+    assert.equal(displayChassisDeadline(1000, 0, bad, 1000, 20), 0)
+  }
+  assert.equal(displayChassisDeadline(1001, 0, 1000, 1000, 20), 0)
+  assert.equal(displayChassisDeadline(1000, 0, 1001, 1000, 20), 0)
+  assert.equal(displayChassisDeadline(1000, -1, 1000, 1000, 20), 0)
+})
+
+test('RTC camera state reads measured chassis percentages independently of gear and desired commands', () => {
+  const entry = mockFleet.createMockFleet(demoMap, 0, 1_793_333_000_000, 0).entries[0]
+  const packet = { schema_version: 2, type: 'vehicle.state', telemetry: entry.state, sources_omitted: true }
+  const decode = (value, previous) => decodeCameraState(new TextEncoder().encode(JSON.stringify(value)), entry.vehicle_id, previous)
+  const message = {
+    speed_mps: 5, gear_location: null, throttle_percentage: 26.5, brake_percentage: 0,
+    throttle_percentage_cmd: 95, brake_percentage_cmd: 81, throttle: 100, brake: 90,
+    steering_percentage: 105, battery_soc_percentage: -1,
+  }
+  entry.state.chassis.message = message
+  const sample = decode(packet)
+  const readings = () => fleetOverview.chassisReadings(decode(packet).telemetry.chassis.message)
+  assert.equal(readings().gear, '—')
+  assert.equal(readings().speed, 18)
+  assert.equal(readings().battery, null)
+  assert.deepEqual(readings().pedals, { throttle: 26.5, brake: 0 })
+  assert.equal(sample.telemetry.chassis.message.throttle_percentage_cmd, undefined)
+  delete message.throttle_percentage
+  message.brake_percentage = 39.25
+  assert.deepEqual(readings().pedals, { throttle: null, brake: 39.25 })
+  message.throttle_percentage = 100
+  message.brake_percentage = 101
+  assert.deepEqual(readings().pedals, { throttle: 100, brake: null })
+  assert.equal(decode(packet, sample), undefined, 'duplicate does not refresh age')
+  entry.state.sequence++
+  assert.ok(decode(packet, sample))
+  entry.state.published_at_ms--
+  assert.equal(decode(packet, sample), undefined)
+  assert.equal(decode({ ...packet, type: 'vehicle.control.feedback.v2' }), undefined)
+  assert.equal(decode({ ...packet, schema_version: 3 }), undefined)
+  assert.equal(decode({ ...packet, telemetry: { ...entry.state, vehicle_id: 'other' } }), undefined)
+  assert.equal(decodeCameraState(new Uint8Array(16385), entry.vehicle_id), undefined)
+  assert.equal(decodeCameraState(Uint8Array.of(0xff, 0xfe), entry.vehicle_id), undefined)
+})
+
+test('the camera clock expires each sample separately and compares source times across transports', () => {
+  const t = 1_793_333_000_000
+  const entry = mockFleet.createMockFleet(demoMap, 0, t, 0).entries[0]
+  const rtc = mockFleet.createMockFleet(demoMap, 100, t, 100).entries[0].state
+  rtc.stream_id = 'room-stream'
+  rtc.localization.age_ms = 480
+  const camera = { receivedAt: 105, telemetry: rtc }
+  assert.equal(cameraSample(camera, entry, 'chassis', 130).fresh, true)
+  assert.equal(cameraSample(camera, entry, 'localization', 130).fresh, false)
+  assert.equal(cameraSample(camera, entry, 'chassis', 600).fresh, false, 'delivery delay counts')
+  assert.equal(cameraSample(camera, undefined, 'chassis', 140), undefined)
+  assert.equal(cameraSample(camera, { ...entry, vehicle_id: 'different' }, 'chassis', 140), undefined)
+  entry.state.chassis.source_timestamp_ms = t + 150
+  assert.equal(cameraSample(camera, entry, 'chassis', 160), undefined, 'newer directory sample wins')
+  entry.state.chassis.source_timestamp_ms = t
+  rtc.chassis.source_timestamp_ms = null
+  assert.equal(cameraSample(camera, entry, 'chassis', 160).fresh, false)
+  rtc.chassis.source_timestamp_ms = t + 101
+  assert.equal(cameraSample(camera, entry, 'chassis', 160).fresh, false)
+})
+
+test('the workbench expires directory readings even when the next poll is blocked', () => {
+  const entry = mockFleet.createMockFleet(demoMap, 0, 1_793_333_000_000, 0).entries[0]
+  entry.state.chassis.age_ms = 1000
+  const row = fleetOverview.overviewVehicle(entry, undefined, undefined, 0)
+  const at = now => cameraInstruments({ row, entry }, now)
+  assert.equal(at(0).expires, 4001)
+  assert.equal(at(4000).row.speed, 7.2)
+  assert.equal(at(4001).row.speed, null)
+  assert.equal(at(4001).expires, 5001)
+  assert.equal(at(5001).locationFresh, false)
+  assert.equal(at(5001).expires, 10001)
+  assert.equal(at(10001).online, false)
+  assert.equal(at(10001).expires, Infinity)
+})
+
+test('the dial follows the newest chassis sample across rooms and keeps the local request independent', () => {
+  const t = 1_793_333_000_000
+  const entry = mockFleet.createMockFleet(demoMap, 0, t, 0).entries[0]
+  const row = fleetOverview.overviewVehicle(entry, undefined, undefined, 0)
+  const telemetry = mockFleet.createMockFleet(demoMap, 200, t, 200).entries[0].state
+  telemetry.chassis.message = { speed_mps: 5, gear_location: 'GEAR_DRIVE', brake_percentage: 64 }
+  const camera = { receivedAt: 220, telemetry }
+  const session = {
+    sourceTimeMs: t + 100, validUntilMs: 600, requestedGear: 'R', actualGear: 'N', speedKph: 4,
+    pedals: { throttle: 88, brake: 0 },
+  }
+  const at = now => cameraInstruments({ row, entry, camera, session }, now)
+  assert.equal(at(300).requestedGear, 'R')
+  assert.equal(at(300).row.gear, 'D')
+  assert.equal(at(300).row.speed, 18)
+  assert.deepEqual(at(300).row.pedals, { throttle: null, brake: 64 })
+  session.sourceTimeMs = t + 310
+  session.validUntilMs = 810
+  assert.equal(at(330).row.gear, 'N')
+  assert.deepEqual(at(330).row.pedals, session.pedals)
+  assert.equal(at(810).row.speed, null)
+  assert.deepEqual(at(810).row.pedals, { throttle: null, brake: null }, 'no stale measurements or earlier directory values')
+  assert.equal(at(810).requestedGear, 'R', 'the operator request is not a measurement')
+  assert.equal(cameraInstruments({ row, entry, session }, 810).chassisFresh, false)
 })
 
 test('overview counts driving mode independently of motion, health and remote control occupancy', () => {
@@ -1193,16 +1354,18 @@ test('camera hook separates transport and fresh frames and ignores old Room even
             export const useEffect = fn => { globalThis.__videoHookHarness.effects.push(fn) }
           `, loader: 'js' }
           if (args.path === 'livekit-client') return { contents: `
+            export const DataPacket_Kind = { RELIABLE: 0, LOSSY: 1 }
             export const Track = { Kind: { Video: 'video' } }
             export const DisconnectReason = { CLIENT_INITIATED: 1, DUPLICATE_IDENTITY: 2,
               PARTICIPANT_REMOVED: 4, ROOM_DELETED: 5, ROOM_CLOSED: 10 }
             export const RoomEvent = Object.fromEntries(
               ['TrackPublished','TrackSubscribed','TrackUnsubscribed','TrackMuted','TrackUnmuted',
-               'TrackSubscriptionFailed','Reconnecting','SignalReconnecting','Reconnected','Disconnected'].map(v => [v, v]))
+               'DataReceived','ParticipantDisconnected','TrackSubscriptionFailed','Reconnecting','SignalReconnecting','Reconnected','Disconnected'].map(v => [v, v]))
             export class Room {
               constructor() {
                 this.handlers = {}
-                this.remoteParticipants = new Map([['vehicle', globalThis.__videoHookHarness.participant]])
+                const participant = globalThis.__videoHookHarness.participant
+                this.remoteParticipants = new Map([[participant.identity, participant]])
                 globalThis.__videoHookHarness.rooms.push(this)
               }
               on(event, handler) { this.handlers[event] = handler }
@@ -1243,12 +1406,32 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     await new Promise(resolve => setImmediate(resolve))
     const room = harness.rooms[0]
     assert.equal(harness.states[3], true)
+    const state = mockFleet.createMockFleet(demoMap, 0, Date.now(), 0).entries[0].state
+    state.vehicle_id = 'car-test'
+    const body = new TextEncoder().encode(JSON.stringify({ type: 'vehicle.state', schema_version: 2, telemetry: state }))
+    const send = (sender = participant, kind = 0, topic = 'vehicle.state') => room.emit('DataReceived', body, sender, kind, topic)
+    send({ ...participant, identity: 'vehicle-other' })
+    send({ ...participant })
+    send(participant, 1)
+    send(participant, 0, 'vehicle.control.feedback.v2')
+    assert.equal(harness.states[8], undefined)
+    send()
+    const initialState = harness.states[8]
+    assert.equal(initialState.telemetry.chassis.message.throttle_percentage, 10)
+    send()
+    assert.equal(harness.states[8], initialState)
+    room.emit('ParticipantDisconnected', participant)
+    assert.equal(harness.states[8], undefined)
+    send()
+    assert.ok(harness.states[8])
     cameras.reportProgress('left', tracks.left)
     assert.equal(harness.states[2].left, tracks.left)
     room.emit('SignalReconnecting')
     assert.equal(harness.states[5], true)
     assert.equal(harness.states[3], true, 'signal-only interruption keeps media connected')
     room.emit('Reconnecting')
+    send()
+    assert.equal(harness.states[8], undefined, 'reconnecting must clear and ignore measurements')
     assert.equal(harness.states[3], false)
     assert.deepEqual(harness.states[2], {})
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
@@ -1264,6 +1447,8 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     room.emit('Reconnecting')
     harness.current = false
     room.emit('Reconnected')
+    send()
+    assert.equal(harness.states[8], undefined)
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     assert.deepEqual(harness.states[2], {}, 'stale Room events cannot restore frames')
     cleanup()
