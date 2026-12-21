@@ -8,6 +8,8 @@ import (
 )
 
 func registerControlHandover(mux *http.ServeMux) {
+	mux.Handle("POST /api/vehicles/{vehicle_id}/control/timeout/{instance}",
+		vehicleTelemetryNoStore(AuthenticationMiddleware(http.HandlerFunc(handleReceiverTimeout))))
 	mux.Handle("GET /api/vehicles/{vehicle_id}/control/handover",
 		vehicleTelemetryNoStore(AuthenticationMiddleware(http.HandlerFunc(handleGetHandover))))
 	mux.Handle("POST /api/vehicles/{vehicle_id}/control/handover/ack/{instance}", vehicleTelemetryNoStore(AuthenticationMiddleware(http.HandlerFunc(handleAcknowledgeHandover))))
@@ -100,4 +102,32 @@ func controlRequestOwner(r *http.Request, sessionID string) (ControlSession, err
 		return ControlSession{}, ErrControlSessionOwner
 	}
 	return session, nil
+}
+
+// A receiver that has locked out the browser may end its own lease. This
+// request is never evidence of physical handover, even on a retry.
+func handleReceiverTimeout(w http.ResponseWriter, r *http.Request) {
+	vehicle, instance := r.PathValue("vehicle_id"), r.PathValue("instance")
+	if !vehicleSelfMatches(r.Context().Value("user").(*UserClaims), vehicle, vehicleIdentities) {
+		http.Error(w, "vehicle identity required", http.StatusForbidden)
+		return
+	}
+	var timeout struct {
+		SessionID string `json:"session_id"`
+		Revision  int64  `json:"revision"`
+	}
+	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
+	var fields map[string]json.RawMessage
+	if err != nil || !nativeInstance.MatchString(instance) || rejectDuplicateJSONFields(raw) != nil ||
+		json.Unmarshal(raw, &fields) != nil || len(fields) != 2 || fields["session_id"] == nil || fields["revision"] == nil ||
+		json.Unmarshal(raw, &timeout) != nil || timeout.SessionID == "" || len(timeout.SessionID) > 128 ||
+		timeout.Revision <= 0 || timeout.Revision > maxTelemetryInteger {
+		http.Error(w, "invalid timeout release", http.StatusBadRequest)
+		return
+	}
+	if err := controlLeases.releaseTimedOutReceiver(r.Context(), vehicle, instance, timeout.SessionID, timeout.Revision); err != nil {
+		writeControlSessionError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusAccepted)
 }

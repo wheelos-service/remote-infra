@@ -1,0 +1,13 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "vehicle-control-timeout.schema.json",
+  "title": "Native receiver timeout release",
+  "description": "Sent after the bound receiver locks the session. Physical handover requires separate confirmation.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["session_id", "revision"],
+  "properties": {
+    "session_id": { "type": "string", "minLength": 1, "maxLength": 128 },
+    "revision": { "type": "integer", "minimum": 1, "maximum": 9007199254740991 }
+  }
+}

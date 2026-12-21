@@ -169,3 +169,35 @@ func (s *ControlLeaseStore) reportReceiverHandover(ctx context.Context, vehicleI
 	}
 	return nil
 }
+
+// Match the heartbeat and the original lease in the same transaction. Leave
+// both persistent guards and all handover evidence to the normal ACK flow.
+var receiverTimeoutScript = redis.NewScript(`
+if redis.call('GET', KEYS[1]) ~= ARGV[1] or
+   redis.call('HGET', KEYS[2], 'revision') ~= ARGV[3] then return 0 end
+local raw = redis.call('HGET', KEYS[2], 'session')
+if not raw then return 0 end
+local session = cjson.decode(raw)
+if session.contract_version ~= 3 or session.receiver_instance_id ~= ARGV[1] or
+   session.session_id ~= ARGV[2] then return 0 end
+local state = redis.call('HGET', KEYS[2], 'state')
+local active = redis.call('GET', KEYS[3])
+if not active and state == 'PENDING' then return 1 end
+if not active or state ~= 'ACTIVE' then return 0 end
+local lease = cjson.decode(active)
+if lease.session_id ~= ARGV[2] or lease.receiver_instance_id ~= ARGV[1] then return 0 end
+redis.call('HSET', KEYS[2], 'state', 'PENDING')
+redis.call('DEL', KEYS[3], KEYS[4])
+return 1
+`)
+
+func (s *ControlLeaseStore) releaseTimedOutReceiver(ctx context.Context, vehicle, instance, session string, revision int64) error {
+	result, err := receiverTimeoutScript.Run(ctx, s.client, []string{receiverKey(vehicle), controlHandoverKey(vehicle), controlLeaseKey(vehicle), controlSessionIndexKey(session)}, instance, session, revision).Int()
+	if err != nil {
+		return fmt.Errorf("release timed out receiver: %w", err)
+	}
+	if result != 1 {
+		return ErrControlHandoverPending
+	}
+	return nil
+}

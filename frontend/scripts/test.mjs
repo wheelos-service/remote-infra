@@ -1601,6 +1601,27 @@ test('controller requires bound feedback, signs commands, and fences switching t
   } finally { await f.controller.release() }
 })
 
+test('offline release stays pending until the receiver finishes handover', async () => {
+  const f = controllerFixture()
+  let offline = false
+  const client = new ControlSessionClient('car-test', 'http://localhost', 'test-bearer', f.connection, () => {},
+    async (url, options) => {
+      if (offline) throw new TypeError('offline')
+      return f.request(url, options)
+    })
+  await client.acquire()
+  offline = true
+  client.fail('Control RTC reconnection timed out', 'authority_or_feedback_timeout')
+  await assert.rejects(client.release())
+  assert.equal(client.state, 'pending')
+  await assert.rejects(client.refreshHandover())
+  offline = false
+  assert.equal(await client.refreshHandover(), true)
+  assert.equal(client.state, 'closed')
+  assert.equal(f.calls.filter(call => call === 'connect').length, 1)
+  assert.equal(f.calls.includes('release'), false)
+})
+
 test('a browser left pending observes a later vehicle confirmation without issuing another release', async () => {
   const f = controllerFixture()
   let handoverResponse = () => new Response('', { status: 503 })
