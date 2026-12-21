@@ -2,7 +2,7 @@
 // Verify source identity, process epoch and CRC before reading the clock.
 export interface BenchClock { epoch: number; elapsed_ms: number; started: number; received: number }
 
-export const MAX_CAPTURE_AGE_MS = 1000
+export const MAX_CAPTURE_AGE_MS = 2000
 const CLOCK_DRIFT = 1.001
 const CLOCK_VALID_MS = 15_000
 

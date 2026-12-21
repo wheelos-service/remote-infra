@@ -14,8 +14,10 @@ const LOCK_MS = PAUSE_MS * BASE_PRIMITIVES.lockFactor;
 export const CONTROL_TIMING = {
   tickMs: BASE_PRIMITIVES.tickMs,
   sendBudgetMs: Math.round(PAUSE_MS * 0.85),
-  ackBudgetMs: PAUSE_MS * 2,
-  feedbackTimeoutMs: PAUSE_MS * 3 + BASE_PRIMITIVES.tickMs * 2,
+  ackBudgetMs: LOCK_MS,
+  feedbackTimeoutMs: LOCK_MS,
+  // A longer wait for control feedback must not extend a prior REMOTE confirmation.
+  arbitrationMaxAgeMs: 1_000,
   initialFeedbackTimeoutMs: BASE_PRIMITIVES.mediaPauseGraceMs,
   apiTimeoutMs: BASE_PRIMITIVES.apiTimeoutMs,
   rtcConnectTimeoutMs: BASE_PRIMITIVES.mediaPauseGraceMs,

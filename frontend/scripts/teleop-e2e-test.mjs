@@ -127,8 +127,8 @@ const server = http.createServer(async (req, res) => {
         watchdog_lock_ms: 1500,
         rtc_reconnect_grace_ms: 1200,
         media_pause_grace_ms: 5000,
-        ack_budget_ms: 600,
-        feedback_timeout_ms: 1000,
+        ack_budget_ms: 1500,
+        feedback_timeout_ms: 1500,
         context_ttl_ms: 5000,
       },
     })
