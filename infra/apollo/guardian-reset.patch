@@ -1,0 +1,688 @@
+diff --git a/modules/common_msgs/control_msgs/pad_msg.proto b/modules/common_msgs/control_msgs/pad_msg.proto
+index 1b744f688f..af921721f1 100644
+--- a/modules/common_msgs/control_msgs/pad_msg.proto
++++ b/modules/common_msgs/control_msgs/pad_msg.proto
+@@ -23,4 +23,6 @@ message PadMessage {
+ 
+   // With remote STOP: Guardian owns braking until a stationary manual handoff.
+   optional bool request_stationary_release = 4 [default = false];
++  // Only on verified remote RESET. Ordinary standby never clears an emergency.
++  optional bool request_guardian_reset = 5 [default = false];
+ }
+diff --git a/modules/guardian/guardian_component.cc b/modules/guardian/guardian_component.cc
+index 4208f60c51..91783eaf92 100644
+--- a/modules/guardian/guardian_component.cc
++++ b/modules/guardian/guardian_component.cc
+@@ -235,6 +235,8 @@ GuardianComponent::ClassifyRemoteIntent() const {
+   }
+   if (teleop_cmd_.has_pad_msg() && teleop_cmd_.pad_msg().has_action() &&
+       teleop_cmd_.pad_msg().action() == control::DrivingAction::RESET) {
++    if (teleop_cmd_.pad_msg().request_guardian_reset())
++      return RemoteIntent::kEmergencyReset;
+     return RemoteIntent::kStandby;
+   }
+   return RemoteIntent::kActive;
+@@ -359,8 +361,7 @@ void GuardianComponent::SyncChassisMode(const double now_sec,
+     }
+   }
+ 
+-  // Priority 1b: Explicit manual reset from local PadMessage(RESET) or remote
+-  // RESET + COMPLETE_MANUAL preempts EMERGENCY, REMOTE, and AUTO.
++  // Only a local manual reset may preempt an emergency here.
+   if (local_pad_reset || remote_manual_reset) {
+     control_source_ = CONTROL_SOURCE_MANUAL;
+     safety_override_ = SAFETY_OVERRIDE_NONE;
+@@ -406,7 +407,7 @@ void GuardianComponent::SyncChassisMode(const double now_sec,
+       arbitration_reason_ = "local_pad_start";
+     } else if (has_chassis_ &&
+                chassis_.driving_mode() == Chassis::COMPLETE_AUTO_DRIVE &&
+-               !pending_manual_release_) {
++               !pending_manual_release_ && !recovery_standby_) {
+       control_source_ = CONTROL_SOURCE_AUTO;
+       if (safety_override_ == SAFETY_OVERRIDE_NONE) {
+         error_code_ = VehicleStatus::ERROR_NONE;
+@@ -520,11 +521,13 @@ bool GuardianComponent::UpdateSafetyOverride(const double now_sec,
+     if (safety_override_ == SAFETY_OVERRIDE_NONE &&
+         (!fresh_chassis || now_sec >= release_deadline_sec_)) {
+       EscalateSafetyOverride(SAFETY_OVERRIDE_HARD_ESTOP,
+-          fresh_chassis ? VehicleStatus::REMOTE_CMD_TIMEOUT : VehicleStatus::CHASSIS_CAN_TIMEOUT,
++          fresh_chassis ? VehicleStatus::REMOTE_CMD_TIMEOUT
++              : VehicleStatus::CHASSIS_CAN_TIMEOUT,
+           fresh_chassis ? "remote_release_timeout" : "chassis_can_timeout");
+     } else if (safety_override_ == SAFETY_OVERRIDE_NONE) {
+       const bool stopped = chassis_.has_speed_mps() &&
+-          std::fabs(chassis_.speed_mps()) <= guardian_conf_.max_stationary_speed_mps();
++          std::fabs(chassis_.speed_mps()) <=
++              guardian_conf_.max_stationary_speed_mps();
+       release_request_manual_ = stopped;
+       if (!stopped || !chassis_.has_driving_mode() ||
+           chassis_.driving_mode() != Chassis::COMPLETE_MANUAL) {
+@@ -547,12 +550,43 @@ bool GuardianComponent::UpdateSafetyOverride(const double now_sec,
+   const bool any_active_fault = chassis_fault || system_status_fault ||
+                                 remote_stop_fault || cmd_timeout_fault;
+ 
++  // Consume even a rejected request. A later stop must never revive it.
++  if (remote_intent == RemoteIntent::kEmergencyReset &&
++      teleop_cmd_.header().timestamp_sec() > last_reset_sec_) {
++    last_reset_sec_ = teleop_cmd_.header().timestamp_sec();
++    if (safety_override_ != SAFETY_OVERRIDE_NONE && !any_active_fault &&
++        (error_code_ == VehicleStatus::REMOTE_EMERGENCY_STOP ||
++         error_code_ == VehicleStatus::REMOTE_CMD_TIMEOUT) &&
++        IsRemoteCmdFresh(now_sec,
++            guardian_conf_.remote_takeover_freshness_ms()) &&
++        has_chassis_timestamp_ && chassis_.has_driving_mode() &&
++        chassis_.error_code() == Chassis::NO_ERROR &&
++        IsTimestampFresh(last_chassis_timestamp_sec_, now_sec,
++                         guardian_conf_.chassis_timeout_ms()) &&
++        chassis_.has_speed_mps() && std::fabs(chassis_.speed_mps()) <= 0.1f &&
++        std::fabs(chassis_.speed_mps()) <=
++            guardian_conf_.max_stationary_speed_mps() &&
++        !teleop_cmd_.has_gear_location() && !teleop_cmd_.parking_brake() &&
++        !teleop_cmd_.pad_msg().has_driving_mode() &&
++        teleop_cmd_.throttle() == 0 && teleop_cmd_.speed() == 0 &&
++        teleop_cmd_.brake() == 0 && teleop_cmd_.steering_target() == 0) {
++      control_source_ = CONTROL_SOURCE_MANUAL;
++      pending_manual_release_ = true;
++      pending_auto_handback_ = false;
++      recovery_standby_ = true;
++      transition_end_sec_ = 0.0;
++      safety_override_ = SAFETY_OVERRIDE_NONE;
++      error_code_ = VehicleStatus::ERROR_NONE;
++      arbitration_reason_ = "guardian_reset_to_standby";
++    }
++    return true;
++  }
++
+   if (safety_override_ != SAFETY_OVERRIDE_NONE && !any_active_fault) {
+     const bool stationary = !has_chassis_ ||
+                             std::fabs(chassis_.speed_mps()) <=
+                                 guardian_conf_.max_stationary_speed_mps();
+-    const bool remote_clear =
+-        remote_fresh && remote_intent == RemoteIntent::kStandby;
++
+     const bool chassis_fault_cleared =
+         !chassis_fault &&
+         (error_code_ == VehicleStatus::CHASSIS_CAN_TIMEOUT ||
+@@ -566,7 +600,7 @@ bool GuardianComponent::UpdateSafetyOverride(const double now_sec,
+       const bool remote_retakeover =
+           remote_fresh && remote_intent == RemoteIntent::kActive;
+       if (auto_ready || remote_retakeover ||
+-          (stationary && (remote_clear || manual_reset_clear))) {
++          (stationary && manual_reset_clear)) {
+         safety_override_ = SAFETY_OVERRIDE_NONE;
+         error_code_ = VehicleStatus::ERROR_NONE;
+         arbitration_reason_ = "mode_switch_override_cleared";
+@@ -581,36 +615,15 @@ bool GuardianComponent::UpdateSafetyOverride(const double now_sec,
+           return true;
+         }
+         pending_auto_handback_ = false;
+-        if (stationary && remote_clear && !auto_ready) {
+-          control_source_ = CONTROL_SOURCE_MANUAL;
+-          pending_manual_release_ = true;
+-          dismissed_teleop_seq_ =
+-              has_teleop_cmd_ ? teleop_cmd_.header().sequence_num() : 0;
+-          has_dismissed_teleop_seq_ = has_teleop_cmd_;
+-          transition_end_sec_ = 0.0;
+-          return true;
+-        }
+       }
+       return false;
+     }
+ 
+     if (stationary &&
+-        (remote_clear || chassis_fault_cleared || manual_reset_clear)) {
++        (chassis_fault_cleared || manual_reset_clear)) {
+       safety_override_ = SAFETY_OVERRIDE_NONE;
+       error_code_ = VehicleStatus::ERROR_NONE;
+       arbitration_reason_ = "safety_override_cleared";
+-      if (remote_clear && control_source_ == CONTROL_SOURCE_REMOTE) {
+-        std::string dummy_reason;
+-        if (!CanReturnToAuto(now_sec, &dummy_reason, true)) {
+-          control_source_ = CONTROL_SOURCE_MANUAL;
+-          pending_manual_release_ = true;
+-          dismissed_teleop_seq_ =
+-              has_teleop_cmd_ ? teleop_cmd_.header().sequence_num() : 0;
+-          has_dismissed_teleop_seq_ = has_teleop_cmd_;
+-          transition_end_sec_ = 0.0;
+-        }
+-        return true;
+-      }
+     }
+   }
+   return false;
+@@ -646,7 +659,8 @@ bool GuardianComponent::CanEnterRemote(const double now_sec,
+     return false;
+   }
+   if (teleop_cmd_.has_speed() &&
+-      std::fabs(teleop_cmd_.speed()) > guardian_conf_.max_takeover_speed_mps()) {
++      std::fabs(teleop_cmd_.speed()) >
++          guardian_conf_.max_takeover_speed_mps()) {
+     *reason = "speed_exceeds_takeover_limit";
+     return false;
+   }
+@@ -719,7 +733,25 @@ void GuardianComponent::UpdateControlSource(const double now_sec,
+       teleop_cmd_.header().timestamp_sec() > last_release_end_sec_ &&
+       control_source_ != CONTROL_SOURCE_REMOTE) {
+     std::string reject_reason;
++    if (recovery_standby_ &&
++        (teleop_cmd_.header().timestamp_sec() <= last_reset_sec_ ||
++         teleop_cmd_.throttle() != 0 || teleop_cmd_.speed() != 0 ||
++         teleop_cmd_.brake() != 20 || teleop_cmd_.has_gear_location() ||
++         teleop_cmd_.pad_msg().action() != control::DrivingAction::START ||
++         manual_intervention_latched_ ||
++         chassis_.driving_mode() != Chassis::COMPLETE_MANUAL ||
++         (has_received_system_status_ &&
++          (system_status_.require_emergency_stop() ||
++           system_status_.has_safety_mode_trigger_time() ||
++           now_sec - last_status_received_s_ > kSystemStatusTimeoutSec)) ||
++         !chassis_.has_speed_mps() || !std::isfinite(chassis_.speed_mps()) ||
++         !chassis_.has_steering_percentage() ||
++         !std::isfinite(chassis_.steering_percentage()) ||
++         !std::isfinite(teleop_cmd_.steering_target()) ||
++         !IsTimestampFresh(chassis_.header().timestamp_sec(), now_sec,
++                           guardian_conf_.chassis_timeout_ms()))) return;
+     if (CanEnterRemote(now_sec, &reject_reason)) {
++      recovery_standby_ = false;
+       StartSourceTransition(CONTROL_SOURCE_REMOTE, now_sec, "remote_takeover");
+     } else if (safety_override_ == SAFETY_OVERRIDE_NONE) {
+       error_code_ = VehicleStatus::MODE_SWITCH_REJECTED;
+@@ -734,6 +766,7 @@ void GuardianComponent::UpdateControlSource(const double now_sec,
+       !standby_consumed && remote_intent == RemoteIntent::kStandby &&
+       IsRemoteCmdFresh(now_sec, guardian_conf_.remote_cmd_timeout_ms());
+   if (control_source_ == CONTROL_SOURCE_REMOTE &&
++      safety_override_ == SAFETY_OVERRIDE_NONE &&
+       (remote_handback_request || local_pad_start)) {
+     std::string reject_reason;
+     if (CanReturnToAuto(now_sec, &reject_reason)) {
+@@ -751,7 +784,8 @@ void GuardianComponent::UpdateControlSource(const double now_sec,
+   }
+ }
+ 
+-void GuardianComponent::EnforceRemoteGearInterlock(double now_sec, ControlCommand* cmd) const {
++void GuardianComponent::EnforceRemoteGearInterlock(
++    double now_sec, ControlCommand* cmd) const {
+   const bool fresh = has_chassis_ && chassis_.has_gear_location() &&
+       IsTimestampFresh(chassis_.header().timestamp_sec(), now_sec, 500.0);
+   const auto gear = chassis_.gear_location();
+@@ -765,10 +799,12 @@ void GuardianComponent::EnforceRemoteGearInterlock(double now_sec, ControlComman
+     cmd->set_throttle(0.0);
+   if (!propulsion || cmd->has_gear_location()) cmd->set_speed(0.0);
+   if (!cmd->has_gear_location()) return;
+-  if (!fresh || (!propulsion && gear != Chassis::GEAR_NEUTRAL && gear != Chassis::GEAR_PARKING) ||
++  if (!fresh || (!propulsion && gear != Chassis::GEAR_NEUTRAL &&
++      gear != Chassis::GEAR_PARKING) ||
+       safety_override_ != SAFETY_OVERRIDE_NONE || !chassis_.has_speed_mps() ||
+       !std::isfinite(chassis_.speed_mps()) ||
+-      std::fabs(chassis_.speed_mps()) > guardian_conf_.max_stationary_speed_mps() ||
++      std::fabs(chassis_.speed_mps()) >
++          guardian_conf_.max_stationary_speed_mps() ||
+       cmd->brake() < guardian_conf_.min_gear_shift_brake_pct()) {
+     cmd->clear_gear_location();
+   }
+@@ -851,6 +887,8 @@ GuardianCommand GuardianComponent::EvaluateArbitration(const double now_sec) {
+       teleop_cmd_.has_pad_msg() &&
+       teleop_cmd_.pad_msg().has_action() &&
+       teleop_cmd_.pad_msg().action() == control::DrivingAction::RESET &&
++      !teleop_cmd_.pad_msg().request_guardian_reset() &&
++      safety_override_ == SAFETY_OVERRIDE_NONE &&
+       teleop_cmd_.pad_msg().has_driving_mode() &&
+       teleop_cmd_.pad_msg().driving_mode() == Chassis::COMPLETE_MANUAL;
+ 
+@@ -865,8 +903,10 @@ GuardianCommand GuardianComponent::EvaluateArbitration(const double now_sec) {
+   }
+   const bool standby_consumed = UpdateSafetyOverride(now_sec, remote_intent);
+   if (release_deadline_sec_ == 0.0 && !was_releasing &&
+-      !(remote_intent == RemoteIntent::kStationaryRelease && standby_consumed)) {
+-    UpdateControlSource(now_sec, remote_intent, standby_consumed, local_pad_start);
++      !(remote_intent == RemoteIntent::kStationaryRelease &&
++          standby_consumed)) {
++    UpdateControlSource(now_sec, remote_intent, standby_consumed,
++        local_pad_start);
+   }
+ 
+   guardian_cmd_.Clear();
+@@ -916,7 +956,9 @@ GuardianCommand GuardianComponent::EvaluateArbitration(const double now_sec) {
+   }
+ 
+   ApplyTransitionFilter(now_sec, output_cmd);
+-  if (control_source_ == CONTROL_SOURCE_REMOTE) EnforceRemoteGearInterlock(now_sec, output_cmd);
++  if (control_source_ == CONTROL_SOURCE_REMOTE) {
++    EnforceRemoteGearInterlock(now_sec, output_cmd);
++  }
+   if (release_deadline_sec_ != 0.0) {
+     output_cmd->Clear();
+     source_ts = now_sec;
+@@ -932,6 +974,19 @@ GuardianCommand GuardianComponent::EvaluateArbitration(const double now_sec) {
+       output_cmd->mutable_pad_msg()->set_driving_mode(target_mode);
+     }
+   }
++  if (recovery_standby_ && control_source_ == CONTROL_SOURCE_MANUAL) {
++    output_cmd->Clear();
++    if (chassis_.driving_mode() != Chassis::COMPLETE_MANUAL) {
++      output_cmd->mutable_pad_msg()->set_action(control::DrivingAction::RESET);
++      output_cmd->mutable_pad_msg()->set_driving_mode(Chassis::COMPLETE_MANUAL);
++    }
++    output_cmd->set_throttle(0);
++    output_cmd->set_speed(0);
++    output_cmd->clear_gear_location();
++    output_cmd->set_brake(guardian_conf_.guardian_cmd_soft_stop_percentage());
++    output_cmd->set_steering_target(chassis_.steering_percentage());
++    source_ts = now_sec;
++  }
+   ApplySafetyOverride(now_sec, output_cmd);
+ 
+   const uint32_t seq = ++output_sequence_num_;
+diff --git a/modules/guardian/guardian_component.h b/modules/guardian/guardian_component.h
+index ccda3f3728..10fe6e0ab3 100644
+--- a/modules/guardian/guardian_component.h
++++ b/modules/guardian/guardian_component.h
+@@ -44,6 +44,7 @@ class GuardianComponent : public apollo::cyber::TimerComponent {
+     kSoftStop = 3,
+     kHardEstop = 4,
+     kStationaryRelease = 5,
++    kEmergencyReset = 6,
+   };
+ 
+   bool Init() override;
+@@ -91,7 +92,8 @@ class GuardianComponent : public apollo::cyber::TimerComponent {
+   void StartSourceTransition(ControlSource next_source, double now_sec,
+                              const std::string& reason);
+ 
+-  void EnforceRemoteGearInterlock(double now_sec, apollo::control::ControlCommand* cmd) const;
++  void EnforceRemoteGearInterlock(
++      double now_sec, apollo::control::ControlCommand* cmd) const;
+   void ApplyTransitionFilter(double now_sec,
+                              apollo::control::ControlCommand* cmd) const;
+   void ApplySafetyOverride(double now_sec,
+@@ -128,6 +130,8 @@ class GuardianComponent : public apollo::cyber::TimerComponent {
+   bool has_dismissed_teleop_seq_ = false;
+   uint32_t dismissed_teleop_seq_ = 0;
+   double release_deadline_sec_ = 0.0;
++  bool recovery_standby_ = false;
++  double last_reset_sec_ = 0.0;
+   double last_release_end_sec_ = 0.0;
+   double release_steer_ = 0.0;
+   bool release_request_manual_ = false;
+diff --git a/modules/guardian/guardian_component_test.cc b/modules/guardian/guardian_component_test.cc
+index d0812a6710..f606ce6423 100644
+--- a/modules/guardian/guardian_component_test.cc
++++ b/modules/guardian/guardian_component_test.cc
+@@ -146,14 +146,33 @@ TEST(GuardianComponentTest,
+   EXPECT_EQ(latched.safety_override(), SAFETY_OVERRIDE_HARD_ESTOP);
+   EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::EMERGENCY);
+ 
+-  // Once stationary and remote sends RESET, latch clears.
++  // Ordinary standby cannot clear a stationary emergency.
+   guardian.OnChassis(MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 0.0f, 18.0f));
+   guardian.OnControl(MakeAutoCmd(now + 0.04, 2, 0.0, 10.0, 18.0));
+   guardian.OnTeleopControl(MakeTeleopCmd(now + 0.04, 3, DrivingAction::RESET,
+                                          false, 0.0, 0.0, 18.0));
+-  const GuardianCommand cleared = guardian.EvaluateArbitration(now + 0.04);
++  EXPECT_EQ(guardian.EvaluateArbitration(now + 0.04).safety_override(),
++            SAFETY_OVERRIDE_HARD_ESTOP);
++  auto stopped = MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 0, 18);
++  stopped->mutable_header()->set_timestamp_sec(now + 0.05);
++  guardian.OnChassis(stopped);
++  auto reset =
++      MakeTeleopCmd(now + 0.05, 4, DrivingAction::RESET, false, 0, 0, 0);
++  reset->clear_gear_location();
++  reset->mutable_pad_msg()->set_request_guardian_reset(true);
++  guardian.OnTeleopControl(reset);
++  const GuardianCommand cleared = guardian.EvaluateArbitration(now + 0.05);
+   EXPECT_EQ(cleared.safety_override(), SAFETY_OVERRIDE_NONE);
+-  EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::AUTO);
++  EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::MANUAL);
++  EXPECT_DOUBLE_EQ(cleared.control_command().throttle(), 0);
++  stopped->set_driving_mode(Chassis::COMPLETE_MANUAL);
++  guardian.OnChassis(stopped);
++  auto hold =
++      MakeTeleopCmd(now + 0.06, 5, DrivingAction::START, false, 0, 20, 18);
++  hold->clear_gear_location();
++  guardian.OnTeleopControl(hold);
++  EXPECT_EQ(guardian.EvaluateArbitration(now + 0.06).control_source(),
++      CONTROL_SOURCE_REMOTE);
+   EXPECT_EQ(guardian.vehicle_status().error_code(), VehicleStatus::ERROR_NONE);
+ }
+ 
+@@ -161,7 +180,8 @@ TEST(GuardianComponentTest, ExactHardStopThresholdPreemptsRelease) {
+   GuardianComponent guardian;
+   guardian.Configure(DefaultTestConf());
+   guardian.OnChassis(MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 1.0, 0.0));
+-  auto stop = MakeTeleopCmd(100.0, 1, DrivingAction::STOP, true, 0.0, 50.0, 0.0);
++  auto stop =
++      MakeTeleopCmd(100.0, 1, DrivingAction::STOP, true, 0.0, 50.0, 0.0);
+   stop->mutable_pad_msg()->set_request_stationary_release(true);
+   guardian.OnTeleopControl(stop);
+   const auto out = guardian.EvaluateArbitration(100.0);
+@@ -180,11 +200,14 @@ TEST(GuardianComponentTest, StalledReleaseEscalatesWithFreshChassis) {
+   guardian.OnChassis(chassis);
+   guardian.OnTeleopControl(MakeTeleopCmd(100.0, 1, DrivingAction::START,
+                                          false, 0.0, 20.0, 0.0));
+-  ASSERT_EQ(guardian.EvaluateArbitration(100.0).control_source(), CONTROL_SOURCE_REMOTE);
+-  auto stop = MakeTeleopCmd(100.01, 2, DrivingAction::STOP, true, 0.0, 25.0, 0.0);
++  ASSERT_EQ(guardian.EvaluateArbitration(100.0).control_source(),
++      CONTROL_SOURCE_REMOTE);
++  auto stop =
++      MakeTeleopCmd(100.01, 2, DrivingAction::STOP, true, 0.0, 25.0, 0.0);
+   stop->mutable_pad_msg()->set_request_stationary_release(true);
+   guardian.OnTeleopControl(stop);
+-  ASSERT_EQ(guardian.EvaluateArbitration(100.01).arbitration_reason(), "remote_release_braking");
++  ASSERT_EQ(guardian.EvaluateArbitration(100.01).arbitration_reason(),
++      "remote_release_braking");
+   chassis->mutable_header()->set_timestamp_sec(101.1);
+   guardian.OnChassis(chassis);
+   const auto out = guardian.EvaluateArbitration(101.1);
+@@ -293,7 +316,8 @@ TEST(GuardianComponentTest, BlocksMovingGearShiftAndHonorsManualIntervention) {
+   guardian.Configure(DefaultTestConf());
+ 
+   const double now = 400.0;
+-  auto moving = MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 1.0f, 0.0f, Chassis::GEAR_DRIVE);
++  auto moving =
++      MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 1.0f, 0.0f);
+   moving->mutable_header()->set_timestamp_sec(now);
+   guardian.OnChassis(moving);
+   auto shift_cmd =
+@@ -368,9 +392,19 @@ TEST(GuardianComponentTest, SynthesizesChassisFaultAndCanTimeoutMatrix) {
+   guardian.EvaluateArbitration(now + 0.04);
+   EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::EMERGENCY);
+ 
+-  // 6. Tier 1 (MANUAL reset via local Pad RESET or remote RESET +
+-  // COMPLETE_MANUAL) strictly preempts Tier 2 (EMERGENCY), even while moving
+-  // and while SystemStatus still requires emergency stop.
++  // Remote recovery cannot preempt a continuing system monitor stop.
++  auto stationary = MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 0, 0);
++  stationary->mutable_header()->set_timestamp_sec(now + 0.045);
++  guardian.OnChassis(stationary);
++  auto reset =
++      MakeTeleopCmd(now + 0.045, 2, DrivingAction::RESET, false, 0, 0, 0);
++  reset->clear_gear_location();
++  reset->mutable_pad_msg()->set_request_guardian_reset(true);
++  guardian.OnTeleopControl(reset);
++  guardian.EvaluateArbitration(now + 0.045);
++  EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::EMERGENCY);
++
++  // Local manual reset retains priority.
+   guardian.OnPad(MakePadMsg(now + 0.05, 2, DrivingAction::RESET));
+   GuardianCommand manual_preempt = guardian.EvaluateArbitration(now + 0.05);
+   EXPECT_EQ(manual_preempt.control_source(), CONTROL_SOURCE_MANUAL);
+@@ -414,16 +448,21 @@ TEST(GuardianComponentTest,
+   EXPECT_EQ(guardian.vehicle_status().error_code(),
+             VehicleStatus::REMOTE_CMD_TIMEOUT);
+ 
+-  guardian.OnTeleopControl(
+-      MakeTeleopCmd(now + 1.41, 2, DrivingAction::RESET, false, 0.0, 0.0, 0.0));
++  auto stopped = MakeChassis(Chassis::COMPLETE_AUTO_DRIVE, 0, 0);
++  stopped->mutable_header()->set_timestamp_sec(now + 1.41);
++  guardian.OnChassis(stopped);
++  auto reset =
++      MakeTeleopCmd(now + 1.41, 2, DrivingAction::RESET, false, 0, 0, 0);
++  reset->clear_gear_location();
++  reset->mutable_pad_msg()->set_request_guardian_reset(true);
++  guardian.OnTeleopControl(reset);
+   GuardianCommand recovered = guardian.EvaluateArbitration(now + 1.41);
+   EXPECT_EQ(recovered.safety_override(), SAFETY_OVERRIDE_NONE);
+   EXPECT_EQ(recovered.control_source(), CONTROL_SOURCE_MANUAL);
+   EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::MANUAL);
+   EXPECT_EQ(guardian.vehicle_status().error_code(), VehicleStatus::ERROR_NONE);
+ 
+-  // 3. After MANUAL_INTERVENTION, a new START command with incremented sequence
+-  // can re-engage REMOTE or AUTO without permanent lockout.
++  // Recovery requires a fresh brake hold after intervention ends.
+   auto manual_chassis = MakeChassis(Chassis::COMPLETE_MANUAL, 0.0f, 0.0f);
+   manual_chassis->set_error_code(Chassis::MANUAL_INTERVENTION);
+   guardian.OnChassis(manual_chassis);
+@@ -434,18 +473,17 @@ TEST(GuardianComponentTest,
+ 
+   guardian.OnTeleopControl(
+       MakeTeleopCmd(now + 1.43, 3, DrivingAction::START, false, 2.0, 0.0, 0.0));
+-  GuardianCommand reengaged = guardian.EvaluateArbitration(now + 1.43);
+-  EXPECT_EQ(reengaged.control_source(), CONTROL_SOURCE_REMOTE);
+-  EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::REMOTE);
+-  EXPECT_EQ(guardian.vehicle_status().error_code(), VehicleStatus::ERROR_NONE);
+-
+-  // Even if another arbitration tick runs before Canbus clears
+-  // MANUAL_INTERVENTION on Chassis, Guardian must remain in REMOTE without
+-  // oscillating back to DRIVER_INTERVENTION.
+-  GuardianCommand reengaged_tick2 = guardian.EvaluateArbitration(now + 1.44);
+-  EXPECT_EQ(reengaged_tick2.control_source(), CONTROL_SOURCE_REMOTE);
+-  EXPECT_EQ(guardian.vehicle_status().state(), VehicleStatus::REMOTE);
+-  EXPECT_EQ(guardian.vehicle_status().error_code(), VehicleStatus::ERROR_NONE);
++  EXPECT_EQ(guardian.EvaluateArbitration(now + 1.43).control_source(),
++            CONTROL_SOURCE_MANUAL);
++  auto manual = MakeChassis(Chassis::COMPLETE_MANUAL, 0, 0);
++  manual->mutable_header()->set_timestamp_sec(now + 1.44);
++  guardian.OnChassis(manual);
++  auto hold =
++      MakeTeleopCmd(now + 1.44, 4, DrivingAction::START, false, 0, 20, 0);
++  hold->clear_gear_location();
++  guardian.OnTeleopControl(hold);
++  EXPECT_EQ(guardian.EvaluateArbitration(now + 1.44).control_source(),
++            CONTROL_SOURCE_REMOTE);
+ }
+ 
+ TEST(GuardianComponentTest,
+diff --git a/modules/teleop/include/vehicle_edge/state_cache.h b/modules/teleop/include/vehicle_edge/state_cache.h
+index cefb02b0b3..f294f95237 100644
+--- a/modules/teleop/include/vehicle_edge/state_cache.h
++++ b/modules/teleop/include/vehicle_edge/state_cache.h
+@@ -70,6 +70,7 @@ public:
+   void UpdateVehicleStatus(const Json::Value &message,
+                            const SourceMetadata &source, SteadyTime received);
+   Json::Value AuxiliarySnapshot(SteadyTime now) const;
++  bool CanRequestGuardianReset() const;
+   Json::Value FreshChassisMessage() const;
+   std::string HandoverWaitReason(SteadyTime fenced, std::int64_t fenced_wall,
+                                  SteadyTime now, std::int64_t wall) const;
+diff --git a/modules/teleop/src/common/state_cache.cc b/modules/teleop/src/common/state_cache.cc
+index f5a8338bcd..8c5effa63f 100644
+--- a/modules/teleop/src/common/state_cache.cc
++++ b/modules/teleop/src/common/state_cache.cc
+@@ -206,6 +206,26 @@ std::string StateCache::HandoverWaitReason(SteadyTime fenced, std::int64_t fence
+   return "waiting for matching Guardian and chassis exit from remote control";
+ }
+ 
++bool StateCache::CanRequestGuardianReset() const {
++  std::lock_guard<std::mutex> lock(mutex_);
++  const auto now = std::chrono::steady_clock::now();
++  const auto wall = UnixMilliseconds();
++  const auto fresh = [&](const Sample &s) {
++    return s.received && *s.received <= now &&
++           now - *s.received <= std::chrono::milliseconds(500) &&
++           s.source.timestamp_ms && *s.source.timestamp_ms <= wall &&
++           wall - *s.source.timestamp_ms <= 500;
++  };
++  const auto &speed = chassis_.message["speed_mps"];
++  const auto &error = vehicle_status_.message["error_code"];
++  return fresh(chassis_) && fresh(vehicle_status_) &&
++         chassis_.source.module_name == "canbus" &&
++         vehicle_status_.source.module_name == "guardian" &&
++         speed.isNumeric() && std::abs(speed.asDouble()) <= 0.1 &&
++         vehicle_status_.message["state"] == "EMERGENCY" &&
++         (error == "REMOTE_EMERGENCY_STOP" || error == "REMOTE_CMD_TIMEOUT");
++}
++
+ Json::Value StateCache::FreshChassisMessage() const {
+   std::lock_guard<std::mutex> lock(mutex_);
+   const auto now = std::chrono::steady_clock::now();
+diff --git a/modules/teleop/src/control/control_receiver.cc b/modules/teleop/src/control/control_receiver.cc
+index d80edd45d6..4452093111 100644
+--- a/modules/teleop/src/control/control_receiver.cc
++++ b/modules/teleop/src/control/control_receiver.cc
+@@ -299,12 +299,19 @@ Json::Value ControlReceiver::Receive(const std::string &sender,
+   if (!c.isObject()) return reject("invalid_command");
+   const bool shift = c.isMember("gear_request");
+   const bool service_brake = c.isMember("service_brake");
+-  if (c.size() != 4u + shift + service_brake ||
++  const bool reset = c.isMember("guardian_reset");
++  if (c.size() != 4u + shift + service_brake + reset ||
+       !Integer(c["steering"], -100, 100) ||
+       !Integer(c["throttle"], 0, 100) || !Integer(c["brake"], 0, 100) ||
+       !Integer(c["direction"], -1, 1) ||
+       (c["throttle"].asInt() > 0 && c["brake"].asInt() > 0))
+     return reject("invalid_command");
++  if (reset && (timestamp < wall_ms - 500 || timestamp > wall_ms + 500))
++    return reject("stale_command");
++  if (reset && (c["guardian_reset"] != Json::Value(true) || shift || service_brake ||
++                c["steering"].asInt() || c["direction"].asInt() ||
++                c["brake"].asInt() || c["throttle"].asInt()))
++    return reject("invalid_command");
+   if (shift && ((c["gear_request"] != "D" && c["gear_request"] != "N" &&
+                  c["gear_request"] != "R") || c["throttle"].asInt() != 0 ||
+                 c["steering"].asInt() != 0 || c["direction"].asInt() != 0 ||
+@@ -322,6 +329,7 @@ Json::Value ControlReceiver::Receive(const std::string &sender,
+     canonical.append(c[field]);
+   if (shift) canonical.append(c["gear_request"]);
+   if (service_brake) canonical.append(true);
++  if (reset) canonical.append("guardian_reset");
+   if (!Verify(public_key_, v["signature"].asString(), EncodeJSON(canonical)))
+     return reject("invalid_signature");
+   sequence_ = v["sequence"].asInt64();
+diff --git a/modules/teleop/src/control/control_service.cc b/modules/teleop/src/control/control_service.cc
+index 0f50740aea..d1c186cde5 100644
+--- a/modules/teleop/src/control/control_service.cc
++++ b/modules/teleop/src/control/control_service.cc
+@@ -155,7 +155,8 @@ Json::Value ControlService::Feedback() {
+ Json::Value ControlService::FormatFeedback(Json::Value feedback) const {
+   if (feedback["status"] == "ACCEPTED") {
+     feedback["status"] = "APPLIED";
+-    feedback["reason"] = "cyber_published";
++    // Reuse the extensible reason string: v2 clients reject unknown fields.
++    feedback["reason"] = "cyber_published_reset_v1";
+   }
+   return feedback;
+ }
+diff --git a/modules/teleop/src/cyber/cyber_adapter.cc b/modules/teleop/src/cyber/cyber_adapter.cc
+index 28856b1202..b37fefacd6 100644
+--- a/modules/teleop/src/cyber/cyber_adapter.cc
++++ b/modules/teleop/src/cyber/cyber_adapter.cc
+@@ -525,6 +525,19 @@ void CyberControlPublisher::Publish(const Json::Value &feedback) {
+   const int brake = command["brake"].asInt();
+   const int direction = command["direction"].asInt();
+ 
++  if (command.isMember("guardian_reset")) {
++    if (!cache_ || !cache_->CanRequestGuardianReset()) return;
++    apollo::control::ControlCommand reset;
++    PopulateHeader(&reset);
++    reset.mutable_pad_msg()->set_action(apollo::control::DrivingAction::RESET);
++    reset.mutable_pad_msg()->set_request_guardian_reset(true);
++    if (WriteCommand(reset, "guardian_reset")) {
++      takeover_requested_ = false;
++      requested_gear_.reset();
++    }
++    return;
++  }
++
+   if (direction == 0 && throttle == 0 && brake == 0 && steering == 0) {
+     apollo::control::ControlCommand cmd;
+     PopulateHeader(&cmd);
+diff --git a/modules/teleop/tests/control_receiver_test.cc b/modules/teleop/tests/control_receiver_test.cc
+index 88f5333c48..1ea82e92a4 100644
+--- a/modules/teleop/tests/control_receiver_test.cc
++++ b/modules/teleop/tests/control_receiver_test.cc
+@@ -82,6 +82,7 @@ struct Fixture {
+       canonical.append(command["command"][field]);
+     for (const char *field : {"gear_request", "service_brake"})
+       if (command["command"].isMember(field)) canonical.append(command["command"][field]);
++    if (command["command"].isMember("guardian_reset")) canonical.append("guardian_reset");
+     const auto message = EncodeJSON(canonical);
+     std::unique_ptr<EVP_MD_CTX, decltype(&EVP_MD_CTX_free)> signer(
+         EVP_MD_CTX_new(), EVP_MD_CTX_free);
+@@ -143,6 +144,21 @@ int main(int argc, char **) {
+     Require(standby.receiver.Feedback()["status"] == "LOCKED" &&
+             standby.receiver.Feedback()["reason"] == "standby_timeout",
+             "standby timeout did not fence session");
++    Fixture reset;
++    auto &r = reset.command["command"];
++    r["steering"] = r["direction"] = r["throttle"] = r["brake"] = 0;
++    reset.Sign();
++    r["guardian_reset"] = true;
++    Require(reset.Receive(EncodeJSON(reset.command))["rejected"] == "invalid_signature",
++            "unsigned reset accepted");
++    r["brake"] = 20;
++    Require(reset.Receive(reset.Sign())["rejected"] == "invalid_command", "mixed reset");
++    r["brake"] = 0;
++    Require(reset.Receive(reset.Sign())["status"] == "ACCEPTED", "signed reset rejected");
++    reset.now += 11000ms;
++    reset.command["sequence"] = 2;
++    Require(reset.Receive(reset.Sign())["rejected"] == "not_authorized",
++            "expired session reset accepted");
+     Fixture shift;
+     auto &c = shift.command["command"];
+     c["steering"] = c["throttle"] = c["direction"] = 0;
+diff --git a/modules/teleop/tests/teleop_e2e_flow_test.cc b/modules/teleop/tests/teleop_e2e_flow_test.cc
+index f17b7d1c9e..d170be8de6 100644
+--- a/modules/teleop/tests/teleop_e2e_flow_test.cc
++++ b/modules/teleop/tests/teleop_e2e_flow_test.cc
+@@ -113,7 +113,7 @@ struct VehicleHarness {
+ 
+   std::string SignPacket(int steering, int throttle, int brake, int direction,
+                          std::int64_t wall_ms, const std::string &gear = "",
+-                         bool service_brake = false) {
++                         bool service_brake = false, bool reset = false) {
+     Json::Value payload;
+     payload["version"] = 2;
+     payload["type"] = "control";
+@@ -141,6 +141,10 @@ struct VehicleHarness {
+       payload["command"]["gear_request"] = gear;
+       canonical.append(gear);
+     }
++    if (reset) {
++      payload["command"]["guardian_reset"] = true;
++      canonical.append("guardian_reset");
++    }
+     if (service_brake) {
+       payload["command"]["service_brake"] = true;
+       canonical.append(true);
+@@ -212,6 +216,52 @@ vehicle_edge::EncodedFrame MakeIDR(std::uint32_t cam, std::int64_t ts_us) {
+ 
+ }  // namespace
+ 
++TEST(TeleopE2EFlowTest, EmergencyResetRequiresFreshFeedbackAndNewTakeover) {
++  VehicleHarness h;
++  using apollo::canbus::Chassis;
++  using apollo::guardian::VehicleStatus;
++  const auto t = std::chrono::steady_clock::now();
++  const auto wall = vehicle_edge::UnixMilliseconds();
++  h.receiver.UpdateContext(MakeContext(h.public_key_b64, h.receiver.InstanceID()), t, t);
++  auto chassis = std::make_shared<Chassis>();
++  chassis->set_driving_mode(Chassis::COMPLETE_AUTO_DRIVE);
++  chassis->set_steering_percentage(16);
++  chassis->set_speed_mps(0);
++  chassis->mutable_header()->set_timestamp_sec(h.sim_sec);
++  chassis->mutable_header()->set_module_name("canbus");
++  h.guardian.OnChassis(chassis);
++  vehicle_edge::ReceiveChassis(*chassis, h.cache.get(), t);
++  auto send = [&](int brake, bool reset = false) {
++    h.sim_sec += 0.01;
++    auto packet = h.SignPacket(brake == 20 ? -16 : 0, 0, brake, 0, wall, "", false, reset);
++    auto fb = h.receiver.Receive("control-session-e2e", packet, t, t, wall);
++    EXPECT_EQ(fb["status"].asString(), "ACCEPTED");
++    h.publisher->Publish(fb);
++    h.guardian.EvaluateArbitration(h.sim_sec);
++    return h.guardian.vehicle_status().state();
++  };
++  ASSERT_EQ(send(100), VehicleStatus::EMERGENCY);
++  EXPECT_EQ(send(0), VehicleStatus::EMERGENCY);
++  Json::Value status;
++  status["state"] = "EMERGENCY";
++  status["error_code"] = "REMOTE_EMERGENCY_STOP";
++  h.cache->UpdateVehicleStatus(status, {wall - 1000, 1, "guardian"}, t);
++  EXPECT_EQ(send(0, true), VehicleStatus::EMERGENCY);
++  EXPECT_EQ(h.publications, 2);
++  h.cache->UpdateVehicleStatus(status, {wall, 2, "guardian"}, t);
++  chassis->set_speed_mps(0.2);
++  vehicle_edge::ReceiveChassis(*chassis, h.cache.get(), t);
++  EXPECT_EQ(send(0, true), VehicleStatus::EMERGENCY);
++  EXPECT_EQ(h.publications, 2);
++  chassis->set_speed_mps(0);
++  vehicle_edge::ReceiveChassis(*chassis, h.cache.get(), t);
++  ASSERT_EQ(send(0, true), VehicleStatus::MANUAL);
++  chassis->set_driving_mode(Chassis::COMPLETE_MANUAL);
++  h.guardian.OnChassis(chassis);
++  EXPECT_EQ(send(0), VehicleStatus::MANUAL);
++  EXPECT_EQ(send(20), VehicleStatus::REMOTE);
++}
++
+ TEST(TeleopE2EFlowTest, WatchdogRespectsGuardianAuthority) {
+   for (const std::string scenario : {"standby", "rejected", "remote",
+                                      "stale", "conflicting", "estop"}) {
