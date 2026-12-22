@@ -6,10 +6,13 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/daohu527/livekit-infra/backend/internal/authorization"
 	"github.com/google/uuid"
 )
+
+const usernamePath = "/api/auth/me/username"
 
 // ManagedAdminAPI is the manual-provisioning pilot, not a Casdoor credential
 // service. Every write requires the runtime drain guard, including expansions.
@@ -24,7 +27,7 @@ type ManagedAdminAPI struct {
 
 func (api *ManagedAdminAPI) Register(mux *http.ServeMux, authenticate func(http.Handler) http.Handler) {
 	for _, pattern := range []string{
-		"GET /api/organizations/context",
+		"GET /api/organizations/context", "POST " + usernamePath,
 		"GET /api/admin/context",
 		"POST /api/admin/organizations",
 		"DELETE /api/admin/organizations/{org_id}",
@@ -51,6 +54,27 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if api.Store == nil || api.TrustedIssuer == "" {
 		writeDiagnosticError(w, r, "managed authorization is unavailable", "MANAGED_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
+		return
+	}
+	if r.URL.Path == usernamePath {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := decodeManagedBody(w, r, &body, "name"); err != nil {
+			managedAdminError(w, r, authorization.ErrInvalidRegistration)
+			return
+		}
+		release := api.guardAdditive(w, r, "")
+		if release == nil {
+			return
+		}
+		defer release()
+		if err := api.Store.RenameSelf(r.Context(), claims.UserID, body.Name); err != nil {
+			managedAdminError(w, r, err)
+			return
+		}
+		body.Name = strings.TrimSpace(body.Name)
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
 	if r.URL.Path == "/api/organizations/context" {
@@ -97,28 +121,8 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeDiagnosticError(w, r, "invalid organization ID", "MANAGED_INVALID_REQUEST", http.StatusBadRequest)
 			return
 		}
-		guard := api.BeforeAdditive
-		if guard == nil && api.Runtime != nil {
-			guard = api.Runtime.BeforeAdditive
-		}
-		if guard == nil {
-			guard = api.BeforeMutation
-		}
-		if guard == nil {
-			writeDiagnosticError(w, r, "management writes require a runtime drain guard", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-			return
-		}
-		release, err := guard(r.Context(), organization.OrganizationID)
-		if err != nil {
-			if errors.Is(err, errManagedDrain) || errors.Is(err, errManagedMaintenance) {
-				writeDiagnosticError(w, r, err.Error(), "MANAGED_DRAIN_REQUIRED", http.StatusConflict)
-			} else {
-				writeDiagnosticError(w, r, "management drain verification is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-			}
-			return
-		}
+		release := api.guardAdditive(w, r, organization.OrganizationID)
 		if release == nil {
-			writeDiagnosticError(w, r, "management drain guard is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
 			return
 		}
 		defer release()
@@ -354,4 +358,32 @@ func decodeManagedBody(w http.ResponseWriter, r *http.Request, target any, field
 		return err
 	}
 	return json.Unmarshal(data, target)
+}
+
+func (api *ManagedAdminAPI) guardAdditive(w http.ResponseWriter, r *http.Request, orgID string) func() {
+	guard := api.BeforeAdditive
+	if guard == nil && api.Runtime != nil {
+		guard = api.Runtime.BeforeAdditive
+	}
+	if guard == nil {
+		guard = api.BeforeMutation
+	}
+	if guard == nil {
+		writeDiagnosticError(w, r, "management writes require a runtime drain guard", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		return nil
+	}
+	release, err := guard(r.Context(), orgID)
+	if err != nil {
+		if errors.Is(err, errManagedDrain) || errors.Is(err, errManagedMaintenance) {
+			writeDiagnosticError(w, r, err.Error(), "MANAGED_DRAIN_REQUIRED", http.StatusConflict)
+		} else {
+			writeDiagnosticError(w, r, "management drain verification is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		}
+		return nil
+	}
+	if release == nil {
+		writeDiagnosticError(w, r, "management drain guard is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		return nil
+	}
+	return release
 }

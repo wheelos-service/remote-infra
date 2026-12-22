@@ -112,7 +112,7 @@ export function adminErrorMessage(error: unknown): string {
   return `${error.message}${error.code ? ` (${error.code})` : ''}${error.requestId ? ` · request_id: ${error.requestId}` : ''}`
 }
 
-async function request(path: string, token: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+async function request(path: string, token: string, body?: unknown, signal?: AbortSignal, area: 'admin' | 'auth' = 'admin'): Promise<unknown> {
   if (!token) throw new AdminApiError('请先登录管理员账号。', 401)
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -120,7 +120,7 @@ async function request(path: string, token: string, body?: unknown, signal?: Abo
   if (signal?.aborted) controller.abort()
   const timeout = setTimeout(cancel, 8000)
   try {
-    const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/admin${path}`, {
+    const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/${area}${path}`, {
       method: body === undefined ? 'GET' : 'POST',
       headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
@@ -232,4 +232,8 @@ export async function retryOnboarding(orgId: string, token: string, operationId:
 }
 export async function createInstallationTicket(orgId: string, token: string, operationId: string, signal?: AbortSignal): Promise<InstallationTicket> {
   return parse(installationTicketSchema, await request(`${onboardingPath(orgId)}/${encodeURIComponent(operationId)}/installation-ticket`, token, {}, signal))
+}
+
+export async function renameSelf(token: string, name: string) {
+  await request('/me/username', token, { name: name.trim() }, undefined, 'auth')
 }

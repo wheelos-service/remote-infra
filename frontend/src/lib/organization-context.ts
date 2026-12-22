@@ -3,6 +3,7 @@ import { teleopConfig } from './teleop-config'
 
 const managedContextSchema = z.object({
   mode: z.literal('managed'),
+  user_id: z.string().uuid().optional(), username: z.string().optional(), platform_admin: z.boolean().optional(),
   organizations: z.array(z.object({
     org_id: z.string().uuid(),
     name: z.string(),

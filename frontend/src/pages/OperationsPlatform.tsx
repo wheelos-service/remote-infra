@@ -1,5 +1,6 @@
 import { Building2, LogIn, ShieldCheck } from 'lucide-react'
 import { DebugSection } from '../features/layout/DebugView'
+import { AccountMenu } from '../components/AccountMenu'
 import { useAuth } from '../app/AuthProvider'
 import { useOperationsNavigation } from '../app/useOperationsNavigation'
 import { OperationsShell } from '../features/layout/OperationsLayout'
@@ -29,8 +30,7 @@ export default function OperationsPlatform() {
           {organization && <span>{organizationRoleLabels[organization.role]}</span>}
         </div>
         <div className="flex items-center gap-3">
-          <span className="operator-name" title={auth.operator?.Name}>{auth.operator?.Name}</span>
-          {auth.accessToken && <button disabled={auth.controlBusy} onClick={auth.signOut}>退出登录</button>}
+          <AccountMenu />
         </div>
       </>}
       </div>}>

@@ -11,12 +11,18 @@ type MemberOrganization struct {
 }
 
 type MemberContext struct {
+	UserID        string               `json:"user_id"`
+	Username      string               `json:"username"`
+	PlatformAdmin bool                 `json:"platform_admin"`
 	Organizations []MemberOrganization `json:"organizations"`
 }
 
 // MemberContext discloses only active memberships, never all tenant records.
 func (s *Store) MemberContext(ctx context.Context, userID string) (MemberContext, error) {
-	result := MemberContext{Organizations: []MemberOrganization{}}
+	result := MemberContext{UserID: userID, Organizations: []MemberOrganization{}}
+	if err := s.db.QueryRowContext(ctx, "SELECT name,platform_admin FROM authz_users WHERE user_id=$1 AND status='active'", userID).Scan(&result.Username, &result.PlatformAdmin); err != nil {
+		return result, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT o.org_id,o.name,
 		COALESCE(substring(p.v2 from 6),''),u.platform_admin OR COALESCE(p.v2='role:org_admin' AND p.v4='all',false),
 		COALESCE(p.v4,'none'),CASE WHEN p.v4='selected' THEN p.v5 ELSE '' END

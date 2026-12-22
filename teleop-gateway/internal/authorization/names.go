@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"strings"
 )
 
 // Empty legacy names are absent, not claims on a name. An unbound invitation
@@ -38,6 +39,10 @@ func migrateNames(ctx context.Context, tx *sql.Tx) error {
 		return err
 	}
 	for _, ddl := range []string{
+		// Account changes are global and may occur without an organization membership.
+		`CREATE TABLE IF NOT EXISTS authz_username_events (
+ event_id BIGSERIAL PRIMARY KEY, user_id UUID NOT NULL REFERENCES authz_users(user_id),
+ previous_name TEXT NOT NULL, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_org_name_key ON authz_organizations (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_user_name_key ON authz_users (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_pending_name_key ON authz_onboarding_operations (" + nameKey + ") WHERE " + pendingPerson,
@@ -60,4 +65,34 @@ func checkUsername(ctx context.Context, tx *sql.Tx, name, exceptUser string) err
 		return ErrUsernameTaken
 	}
 	return nil
+}
+
+func (s *Store) RenameSelf(ctx context.Context, userID, name string) error {
+	name = strings.TrimSpace(name)
+	if !isCanonicalUUID(userID) || !validText(name, 200) {
+		return ErrInvalidRegistration
+	}
+	tx, err := s.beginWriteTx(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	var previous string
+	err = tx.QueryRowContext(ctx, "SELECT name FROM authz_users WHERE user_id=$1 AND status='active' FOR UPDATE", userID).Scan(&previous)
+	if err == sql.ErrNoRows {
+		return ErrInactiveLifecycle
+	}
+	if err != nil {
+		return mutationError(err)
+	}
+	if err := checkUsername(ctx, tx, name, userID); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "UPDATE authz_users SET name=$2 WHERE user_id=$1", userID, name); err != nil {
+		return mutationError(err)
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO authz_username_events(user_id,previous_name,name) VALUES($1,$2,$3)", userID, previous, name); err != nil {
+		return err
+	}
+	return mutationError(tx.Commit())
 }

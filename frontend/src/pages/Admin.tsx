@@ -2,7 +2,8 @@ import React, { useEffect, useRef, useState } from 'react'
 import { OperationsShell } from '../features/layout/OperationsLayout'
 import { DebugSection } from '../features/layout/DebugView'
 import { Link, useNavigate } from 'react-router'
-import { Car, Users, ShieldCheck, Plus, Search, RefreshCw, ArrowLeft, LogOut, Copy } from 'lucide-react'
+import { Car, Users, ShieldCheck, Plus, Search, RefreshCw, ArrowLeft, Copy } from 'lucide-react'
+import { AccountMenu } from '../components/AccountMenu'
 import { useAuth } from '../app/AuthProvider'
 import {
   AdminApiError, adminErrorMessage, createAdminPerson, createAdminVehicle, fetchAdminContext, fetchAdminPeople,
@@ -694,7 +695,7 @@ export default function Admin() {
       <h1 className="text-base font-semibold">组织管理</h1>
       <div className="session">
         <Link className="inline-flex items-center gap-1" to="/"><ArrowLeft size={16} aria-hidden="true" />返回运营平台</Link>
-        {token && <button className={buttonClass} disabled={saving} onClick={auth.signOut}><LogOut size={16} aria-hidden="true" />退出登录</button>}
+        <AccountMenu disabled={saving} onChange={() => setRevision(value => value + 1)} />
       </div>
     </>}>
     <DebugSection title="管理环境">{token ? '组织管理' : '未登录'}</DebugSection>

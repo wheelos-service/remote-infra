@@ -12,6 +12,7 @@ const { outputFiles } = await esbuild.build({
       import {renderToStaticMarkup} from 'react-dom/server';
       import {StaticRouter} from 'react-router';
       import Admin, {AdminForms, AdminNotice, RoleRangeFields, OnboardingForms, OnboardingOperations, InstallationInstructions, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText} from './src/pages/Admin';
+      export {ManagementDialog} from './src/components/ManagementDialog';
       import * as api from './src/lib/admin-api';
       export {vehicleBootstrapJSON} from './src/lib/vehicle-bootstrap';
       export {api, RoleRangeFields, OnboardingForms, OnboardingOperations, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText};
@@ -971,4 +972,23 @@ test('clipboard failure leaves selectable registration content and gives a manua
   await elements(tree, 'button')[0].props.onClick()
   assert.match(renderTree(harness.render()), /手动复制/)
   assert.equal(elements(harness.render(), 'textarea')[0].props.readOnly, true)
+})
+
+test('self rename sends only the trimmed name and reports conflicts without double submission', async () => {
+  const original = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.method, JSON.parse(init.body)])
+    return Response.json({ error: '用户名已被使用', code: 'USERNAME_TAKEN' }, { status: 409 })
+  }
+  try {
+    const dialog = componentTree(module.exports.ManagementDialog, {
+      label: '修改用户名', initialName: ' 林一 ', onSave: name => api.renameSelf('test', name),
+    })
+    const form = elements(dialog.render(), 'form')[0]
+    const submit = () => form.props.onSubmit({ preventDefault() {} })
+    await Promise.all([submit(), submit()])
+    assert.deepEqual(calls, [['https://admin.test.invalid/api/auth/me/username', 'POST', { name: '林一' }]])
+    assert.match(renderTree(dialog.render()), /用户名已被使用/)
+  } finally { globalThis.fetch = original }
 })
