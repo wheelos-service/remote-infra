@@ -300,6 +300,8 @@ func managedAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		writeDiagnosticError(w, r, "self registration or role assignment is not permitted", "MANAGED_SELF_ASSIGNMENT", http.StatusForbidden)
 	case errors.Is(err, authorization.ErrLastOrganizationAdmin):
 		writeDiagnosticError(w, r, "the last organization administrator cannot be removed", "MANAGED_LAST_ADMIN", http.StatusConflict)
+	case errors.Is(err, authorization.ErrUsernameTaken):
+		writeDiagnosticError(w, r, "用户名已被使用，请更换用户名", "USERNAME_TAKEN", http.StatusConflict)
 	case errors.Is(err, authorization.ErrConflict):
 		writeDiagnosticError(w, r, "resource already exists or concurrent change; refresh before retrying", "MANAGED_CONFLICT", http.StatusConflict)
 	default:

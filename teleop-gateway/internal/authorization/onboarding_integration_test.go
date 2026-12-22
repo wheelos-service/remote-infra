@@ -183,6 +183,7 @@ func TestPostgresOnboardingRoleBoundaryAndAuthorizationRecheck(t *testing.T) {
 	}
 	// A provider-owned UUID colliding with an existing user must not add
 	// memberships or overwrite an existing principal.
+	request.Name = "Collision viewer"
 	request.Email, request.IdempotencyKey = "collision@example.test", uuid.NewString()
 	collision, err := store.CreateOnboarding(ctx, in.UserID, in.OrganizationID, request, nil)
 	if err != nil {

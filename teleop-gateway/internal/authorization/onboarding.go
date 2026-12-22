@@ -56,6 +56,7 @@ type OnboardingOperation struct {
 }
 
 func normalizeOnboarding(r OnboardingRequest) (OnboardingRequest, error) {
+	r.Name = strings.TrimSpace(r.Name)
 	if !validText(r.Name, 200) {
 		return r, ErrInvalidRegistration
 	}
@@ -165,6 +166,11 @@ func createOnboardingInTx(ctx context.Context, tx *sql.Tx, actor, org string, r 
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return OnboardingOperation{}, err
+	}
+	if r.Kind == "person" {
+		if err := checkUsername(ctx, tx, r.Name, ""); err != nil {
+			return OnboardingOperation{}, err
+		}
 	}
 	for _, id := range r.VehicleIDs {
 		active, err := activeVehicle(ctx, tx, org, id)
