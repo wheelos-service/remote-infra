@@ -264,3 +264,7 @@ export async function createOrganization(token: string, name: string) {
 export async function renameOrganization(orgId: string, token: string, name: string) {
   await request(`${orgPath(orgId)}/name`, token, { name: name.trim() })
 }
+
+export function disableOrganization(orgId: string, token: string) {
+  return remove(orgPath(orgId), token)
+}

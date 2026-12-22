@@ -1059,3 +1059,22 @@ test('organization managers can rename their current organization without creati
   assert.doesNotMatch(renderTree(actions), /创建组织/)
   assert.equal(elements(actions, module.exports.ManagementDialog)[0].props.initialName, '北区')
 })
+
+test('only platform admins can deactivate and must type the exact current name', async () => {
+  const org = { org_id: 'org', name: 'West' }
+  assert.doesNotMatch(renderTree(organizationActions(false, org)), /停用组织/)
+  const actions = organizationActions(true, org)
+  const dialog = elements(actions, module.exports.ManagementDialog).find(item => item.props.label === '停用组织')
+  const harness = componentTree(dialog.type, dialog.props)
+  const submit = () => elements(harness.render(), 'form')[0].props.onSubmit({ preventDefault() {} })
+  const type = value => elements(harness.render(), 'input')[0].props.onChange({ target: { value } })
+  await checkDelete(async () => {
+    for (const wrong of ['', 'west', 'West ']) {
+      type(wrong)
+      assert.equal(elements(harness.render(), 'button').at(-1).props.disabled, true)
+      await submit()
+    }
+    type(org.name)
+    await submit()
+  }, '')
+})

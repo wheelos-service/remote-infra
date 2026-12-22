@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react'
 import { adminErrorMessage } from '../lib/admin-api'
 
-export function ManagementDialog({ label, description, initialName, disabled, onSave }: {
+export function ManagementDialog({ label, description, initialName, confirmation, disabled, onSave }: {
   label: string
   description?: string
   initialName?: string
+  confirmation?: string
   disabled?: boolean
   onSave: (name: string) => Promise<void>
 }) {
@@ -15,7 +16,9 @@ export function ManagementDialog({ label, description, initialName, disabled, on
   const [value, setValue] = useState(initialName ?? '')
   const destructive = initialName === undefined
   const name = value.trim()
-  const valid = destructive || name && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && new TextEncoder().encode(name).length <= 200
+  const valid = destructive
+    ? confirmation === undefined || (confirmation.length > 0 && value === confirmation)
+    : Boolean(name) && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && new TextEncoder().encode(name).length <= 200
   return <>
     <button type="button" className="action" disabled={disabled} onClick={() => {
       setError('')
@@ -42,11 +45,12 @@ export function ManagementDialog({ label, description, initialName, disabled, on
       }}>
         <h2 className="text-lg font-semibold">{label}</h2>
         {description && <p className="break-words text-sm text-slate-300">{description}</p>}
-        {!destructive && <label className="block">新名称
+        {(!destructive || confirmation !== undefined) && <label className="block">
+          {destructive ? `输入组织名称「${confirmation}」以确认停用` : '新名称'}
           <input className="mt-2 w-full rounded border border-slate-600 bg-slate-950 p-2" required autoComplete="off"
             value={value} disabled={busy} onChange={event => setValue(event.target.value)} />
         </label>}
-        {value && !valid && <p role="alert">名称不能为空、包含控制字符或超过 200 字节。</p>}
+        {!destructive && value && !valid && <p role="alert">名称不能为空、包含控制字符或超过 200 字节。</p>}
         {error && <p role="alert" className="text-red-300">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="action" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>

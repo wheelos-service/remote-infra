@@ -12,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization, renameOrganization,
+  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization, renameOrganization, disableOrganization,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -660,6 +660,12 @@ export function OrganizationActions({ context, organization, disabled, token, on
       onSave={name => onChange(async () => {
         await renameOrganization(organization.org_id, token, name)
         return organization.org_id
+      })} />}
+    {context.platform_admin && organization && <ManagementDialog label="停用组织" disabled={disabled}
+      confirmation={organization.name} description="将移除全部成员，停用所有车辆并撤销权限和车辆凭据。停用后仍保留组织名称。"
+      onSave={() => onChange(async () => {
+        await disableOrganization(organization.org_id, token)
+        return ''
       })} />}
   </div>
 }
