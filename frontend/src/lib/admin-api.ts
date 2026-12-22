@@ -245,3 +245,7 @@ async function remove(path: string, token: string) {
 export function removeVehicle(orgId: string, token: string, id: string) {
   return remove(`${orgPath(orgId)}/vehicles/${encodeURIComponent(id)}`, token)
 }
+
+export function removeMember(orgId: string, token: string, id: string) {
+  return remove(`${orgPath(orgId)}/members/${encodeURIComponent(id)}`, token)
+}

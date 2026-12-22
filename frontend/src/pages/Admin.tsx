@@ -12,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember, removeVehicle,
+  addExistingMember, removeVehicle, removeMember,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -57,6 +57,8 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
   tab: AdminTab; people: ManagedPerson[]; vehicles: ManagedVehicle[]; query: string; onEdit: (userId: string) => void
   actions?: {
     disabled: boolean
+    selfId?: string
+    removeMember: (id: string) => Promise<void>
     removeVehicle: (id: string) => Promise<void>
   }
 }) {
@@ -92,7 +94,12 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
           <td className="px-5 py-4">{roleLabels[person.role ?? ''] ?? '未分配角色'}</td>
           <td className="max-w-xs px-5 py-4"><span className={person.scope === 'none' || !person.scope ? 'text-slate-400' : 'text-sky-200'}>{scopeLabels[person.scope ?? ''] ?? '无操作权限'}</span>
             {person.scope === 'selected' && <p className="mt-1 break-words text-xs text-slate-400">{(person.vehicle_ids ?? []).map(id => vehicles.find(item => item.vehicle_id === id)?.name ?? id).join('、')}</p>}</td>
-          <td className="px-5 py-4"><button className={buttonClass} onClick={() => onEdit(person.user_id)} aria-label={`配置 ${person.name} 的权限`}>配置权限</button></td>
+          <td className="px-5 py-4">{actions?.selfId === person.user_id ? '本人' : <>
+            <button className={buttonClass} disabled={actions?.disabled} onClick={() => onEdit(person.user_id)} aria-label={`配置 ${person.name} 的权限`}>配置权限</button>
+            {actions && tab === 'people' && <ManagementDialog label="移除成员" disabled={actions.disabled}
+              description={`确认将「${person.name || person.user_id}」移出当前组织并清除其组织权限？其他组织的成员关系不受影响。`}
+              onSave={() => actions.removeMember(person.user_id)} />}
+          </>}</td>
         </tr>)}
       </tbody>
     </table>
@@ -713,6 +720,8 @@ export default function Admin() {
   }
   const actions = token ? {
     disabled: saving || loading || auth.controlBusy,
+    selfId: auth.authorizationContext?.mode === 'managed' ? auth.authorizationContext.user_id : undefined,
+    removeMember: (id: string) => saveAction(() => removeMember(orgId, token, id)),
     removeVehicle: (id: string) => saveAction(() => removeVehicle(orgId, token, id)),
   } : undefined
   const changeTab = (next: AdminTab) => { setTab(next); setQuery('') }
@@ -793,7 +802,7 @@ export default function Admin() {
             {ready && tab !== 'permissions' && <AdminDirectory actions={actions} tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
           </OnboardingManager>}
           {ready && (tab === 'permissions' || !context.onboarding_enabled) && <div className="pane p-5">
-        <AdminForms key={orgId + ':' + revision + ':' + editingUserId + ':' + tab} platformAdmin={context.platform_admin} people={people} vehicles={vehicles}
+        <AdminForms key={orgId + ':' + revision + ':' + editingUserId + ':' + tab} platformAdmin={context.platform_admin} people={people.filter(person => person.user_id !== actions?.selfId)} vehicles={vehicles}
           section={tab} initialUserId={editingUserId}
           onboardingEnabled={context.onboarding_enabled}
           disabled={loading || saving} onPerson={input => void mutate(() => createAdminPerson(orgId, token, input))}

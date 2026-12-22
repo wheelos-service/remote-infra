@@ -1015,3 +1015,12 @@ test('removing a vehicle requires confirmation and targets only its ID', async (
   assert.match(renderDirectory(props), /确认移除车辆/)
   await checkDelete(() => elements(componentTree(dialog.type, dialog.props).render(), 'form')[0].props.onSubmit({ preventDefault() {} }), '/vehicles/car-1')
 })
+
+test('only other members can be removed and usernames stay read-only', async () => {
+  const props = { ...baseProps, tab: 'people', query: '', actions: { selfId: person.user_id } }
+  assert.doesNotMatch(renderDirectory(props), /移除成员|配置权限|修改用户名/)
+  props.actions.selfId = 'self'
+  assert.match(renderDirectory(props), /确认移除成员/)
+  assert.doesNotMatch(renderDirectory(props), /修改用户名/)
+  await checkDelete(() => api.removeMember('org', 'test', person.user_id), '/members/user-1')
+})
