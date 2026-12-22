@@ -19,3 +19,5 @@
 组织管理员可修改所管组织名称，平台管理员可修改任意有效组织名称。POST /api/admin/organizations/{org_id}/name 仅接受 name，成功后刷新管理与运营组织列表。
 
 只有平台管理员可停用组织。界面要求逐字输入当前组织名称后再确认。停用后移除组织成员、停用车辆并清除授权，组织从有效列表消失。
+
+「修改车辆名称」允许车辆重名。POST /api/admin/organizations/{org_id}/vehicles/{vehicle_id}/name 仅接受 name，只更新当前组织的有效车辆，不改变路由、凭据或控制会话标识。

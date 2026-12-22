@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 )
 
+const vehicleNamePattern = "POST /api/admin/organizations/{org_id}/vehicles/{vehicle_id}/name"
 const organizationNamePattern = "POST /api/admin/organizations/{org_id}/name"
 const usernamePath = "/api/auth/me/username"
 
@@ -30,7 +31,7 @@ func (api *ManagedAdminAPI) Register(mux *http.ServeMux, authenticate func(http.
 	for _, pattern := range []string{
 		"GET /api/organizations/context", "POST " + usernamePath,
 		"GET /api/admin/context",
-		"POST /api/admin/organizations", organizationNamePattern,
+		"POST /api/admin/organizations", organizationNamePattern, vehicleNamePattern,
 		"DELETE /api/admin/organizations/{org_id}",
 		"GET /api/admin/organizations/{org_id}/people",
 		"POST /api/admin/organizations/{org_id}/people",
@@ -176,7 +177,7 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.Pattern {
-		case organizationNamePattern:
+		case organizationNamePattern, vehicleNamePattern:
 			err = decodeManagedBody(w, r, &rename, "name")
 		case "POST /api/admin/organizations/{org_id}/members":
 			err = decodeManagedBody(w, r, &person, "subject")
@@ -201,7 +202,7 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		managedAdminError(w, r, authorization.ErrNotOrganizationAdmin)
 		return
 	}
-	release := api.guardWrite(w, r, orgID, r.Pattern == organizationNamePattern)
+	release := api.guardWrite(w, r, orgID, r.Pattern == organizationNamePattern || r.Pattern == vehicleNamePattern)
 	if release == nil {
 		return
 	}
@@ -209,6 +210,13 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	// Authorization is rechecked by the store transaction after acquiring the
 	// guard; a pre-guard administrator snapshot cannot authorize a stale write.
 	switch r.Pattern {
+	case vehicleNamePattern:
+		id := r.PathValue("vehicle_id")
+		if err := api.Store.RenameVehicle(r.Context(), claims.UserID, orgID, id, rename.Name); err != nil {
+			managedAdminError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"vehicle_id": id, "name": strings.TrimSpace(rename.Name)})
 	case organizationNamePattern:
 		if err := api.Store.RenameOrganization(r.Context(), claims.UserID, orgID, rename.Name); err != nil {
 			managedAdminError(w, r, err)

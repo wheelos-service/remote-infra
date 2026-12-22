@@ -1012,7 +1012,7 @@ test('removing a vehicle requires confirmation and targets only its ID', async (
     removeVehicle: id => api.removeVehicle('org', 'test', id),
   } }
   const tree = AdminDirectory(props)
-  const dialog = elements(tree, module.exports.ManagementDialog)[0]
+  const dialog = elements(tree, module.exports.ManagementDialog).find(item => item.props.label === '移除车辆')
   assert.match(renderDirectory(props), /确认移除车辆/)
   await checkDelete(() => elements(componentTree(dialog.type, dialog.props).render(), 'form')[0].props.onSubmit({ preventDefault() {} }), '/vehicles/car-1')
 })
@@ -1077,4 +1077,15 @@ test('only platform admins can deactivate and must type the exact current name',
     type(org.name)
     await submit()
   }, '')
+})
+
+test('vehicle rename preserves the selected ID and submits only the new name', async () => {
+  const calls = []
+  const tree = AdminDirectory({ ...baseProps, tab: 'vehicles', query: '', actions: {
+    renameVehicle: (...args) => calls.push(args),
+  } })
+  const dialog = elements(tree, module.exports.ManagementDialog).find(item => item.props.label === '修改车辆名称')
+  assert.equal(dialog.props.initialName, vehicle.name)
+  await dialog.props.onSave('West')
+  assert.deepEqual(calls, [[vehicle.vehicle_id, 'West']])
 })

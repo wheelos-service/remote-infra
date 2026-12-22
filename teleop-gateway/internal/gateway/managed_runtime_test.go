@@ -1404,3 +1404,24 @@ func TestManagedRuntimePostgresRenameOrganization(t *testing.T) {
 		t.Fatalf("%d %v", count, err)
 	}
 }
+
+func TestManagedRuntimePostgresRenameVehicle(t *testing.T) {
+	f := newManagedFixture(t)
+	path := "/api/admin/organizations/" + f.orgID + "/vehicles/"
+	f.request(t, "POST", path+"car-one/name", "operator", "", `{"name":"West"}`, 403)
+	f.request(t, "POST", path+"car-other/name", "admin", "", `{"name":"West"}`, 403)
+	f.request(t, "POST", path+"car-one/name", "admin", "", `{"name":"  "}`, 400)
+	f.request(t, "POST", path+"car-one/name", "admin", "", `{"name":" West "}`, 200)
+	if _, err := f.store.AssignManagedRole(context.Background(), authorization.Assignment{ActorUserID: f.adminID, UserID: f.viewerID, OrganizationID: f.orgID, Role: authorization.RoleOrgAdmin, Scope: authorization.ScopeAll}); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", path+"car-two/name", "viewer", "", `{"name":"West"}`, 200)
+	w := f.request(t, "GET", "/api/vehicles", "operator", f.orgID, "", 200)
+	if strings.Count(w.Body.String(), `"name":"West"`) != 2 {
+		t.Fatal(w.Body)
+	}
+	v, err := f.store.ResolveVehicle(context.Background(), managedTestIssuer, "device-one")
+	if err != nil || v.VehicleID != "car-one" || v.Name != "West" {
+		t.Fatalf("%+v %v", v, err)
+	}
+}

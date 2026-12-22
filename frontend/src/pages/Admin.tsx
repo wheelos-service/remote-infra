@@ -12,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization, renameOrganization, disableOrganization,
+  addExistingMember, renameVehicle, removeVehicle, removeMember, revokeAssignment, createOrganization, renameOrganization, disableOrganization,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -60,6 +60,7 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
     selfId?: string
     removeMember: (id: string) => Promise<void>
     revokeAssignment: (id: string) => Promise<void>
+    renameVehicle: (id: string, name: string) => Promise<void>
     removeVehicle: (id: string) => Promise<void>
   }
 }) {
@@ -85,6 +86,9 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
           <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{vehicle.name}</p><p className="mt-1 break-all font-mono text-xs text-slate-400">{vehicle.vehicle_id}</p></th>
           <td className="px-5 py-4"><DirectoryStatus value={vehicle.status} /></td>
           <td className="px-5 py-4"><details className="text-xs text-slate-400"><summary className="cursor-pointer">查看绑定</summary><p className="mt-2 max-w-xs break-all">subject: {vehicle.subject}</p></details>
+            {actions && vehicle.status === 'active' && <ManagementDialog label="修改车辆名称" disabled={actions.disabled}
+              description={`车辆 ID 为 ${vehicle.vehicle_id}。改名不会更改凭据或操作权限。`} initialName={vehicle.name}
+              onSave={name => actions.renameVehicle(vehicle.vehicle_id, name)} />}
             {actions && <ManagementDialog label="移除车辆" disabled={actions.disabled}
               description={`确认移除「${vehicle.name || vehicle.vehicle_id}」并撤销车辆凭据和指定车辆权限？重新接入需要重新注册。车辆 ID 为 ${vehicle.vehicle_id}。`}
               onSave={() => actions.removeVehicle(vehicle.vehicle_id)} />}
@@ -765,6 +769,7 @@ export default function Admin() {
     selfId: auth.authorizationContext?.mode === 'managed' ? auth.authorizationContext.user_id : undefined,
     revokeAssignment: (id: string) => saveAction(() => revokeAssignment(orgId, token, id)),
     removeMember: (id: string) => saveAction(() => removeMember(orgId, token, id)),
+    renameVehicle: (id: string, name: string) => saveAction(() => renameVehicle(orgId, token, id, name)),
     removeVehicle: (id: string) => saveAction(() => removeVehicle(orgId, token, id)),
   } : undefined
   const changeTab = (next: AdminTab) => { setTab(next); setQuery('') }

@@ -112,3 +112,23 @@ func (s *Store) RenameOrganization(ctx context.Context, actor, orgID, name strin
 	}
 	return commitManagement(ctx, tx, version, actor, orgID, "", "organization_renamed", Organization{OrganizationID: orgID, Name: name})
 }
+
+func (s *Store) RenameVehicle(ctx context.Context, actor, orgID, id, name string) error {
+	name = strings.TrimSpace(name)
+	if !validVehicleID(id) || id == "*" || !validText(name, 200) {
+		return ErrInvalidRegistration
+	}
+	tx, version, err := s.managementTx(ctx, actor, orgID)
+	if err != nil {
+		return mutationError(err)
+	}
+	defer tx.Rollback()
+	result, err := tx.ExecContext(ctx, "UPDATE authz_vehicles SET name=$3 WHERE org_id=$1 AND vehicle_id=$2 AND status='active'", orgID, id, name)
+	if err != nil {
+		return mutationError(err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return ErrInactiveLifecycle
+	}
+	return commitManagement(ctx, tx, version, actor, orgID, "", "vehicle_renamed", map[string]string{"vehicle_id": id, "name": name})
+}

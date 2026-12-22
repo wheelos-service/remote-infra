@@ -268,3 +268,7 @@ export async function renameOrganization(orgId: string, token: string, name: str
 export function disableOrganization(orgId: string, token: string) {
   return remove(orgPath(orgId), token)
 }
+
+export async function renameVehicle(orgId: string, token: string, id: string, name: string) {
+  await request(`${orgPath(orgId)}/vehicles/${encodeURIComponent(id)}/name`, token, { name: name.trim() })
+}
