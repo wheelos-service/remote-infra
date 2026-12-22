@@ -255,3 +255,8 @@ export function removeMember(orgId: string, token: string, id: string) {
 export function revokeAssignment(orgId: string, token: string, id: string) {
   return remove(`${orgPath(orgId)}/assignments/${encodeURIComponent(id)}`, token)
 }
+
+export async function createOrganization(token: string, name: string) {
+  return parse(z.object({ org_id: z.string().uuid(), name: z.string() }),
+    await request('/organizations', token, { name: name.trim() }))
+}

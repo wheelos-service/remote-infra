@@ -13,7 +13,9 @@ export default function OperationsPlatform() {
   const auth = useAuth()
   const { state: route, update, error } = useOperationsNavigation()
   const organization = auth.organizations.find(org => org.org_id === auth.organizationId)
-  return <OperationsShell busy={auth.controlBusy} adminHref={organization?.can_manage ? '#/admin' : undefined} activeSection={route.page} onChangeSection={page => {
+  const canManage = auth.authorizationContext?.mode === 'managed' &&
+    (auth.authorizationContext.platform_admin || auth.organizations.some(org => org.can_manage))
+  return <OperationsShell busy={auth.controlBusy} adminHref={canManage ? '#/admin' : undefined} activeSection={route.page} onChangeSection={page => {
       if (!auth.controlBusy) update({ page, vehicle: '', driveVehicle: '', view: 'list' })
     }} topBar={
       <div className={auth.accessToken ? 'session signed-in' : 'session'}>

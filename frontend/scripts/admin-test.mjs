@@ -13,6 +13,7 @@ const { outputFiles } = await esbuild.build({
       import {StaticRouter} from 'react-router';
       import Admin, {AdminForms, AdminNotice, RoleRangeFields, OnboardingForms, OnboardingOperations, InstallationInstructions, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText} from './src/pages/Admin';
       export {ManagementDialog} from './src/components/ManagementDialog';
+      export {OrganizationActions} from './src/pages/Admin';
       import * as api from './src/lib/admin-api';
       export {vehicleBootstrapJSON} from './src/lib/vehicle-bootstrap';
       export {api, RoleRangeFields, OnboardingForms, OnboardingOperations, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText};
@@ -1032,4 +1033,22 @@ test('revocation is limited to other active members with a role', async () => {
     assert.doesNotMatch(renderDirectory({ ...props, people: [other] }), /撤销权限/)
   }
   await checkDelete(() => api.revokeAssignment('org', 'test', person.user_id), '/assignments/user-1')
+})
+
+function organizationActions(platform_admin, organization) {
+  return module.exports.OrganizationActions({ context: { platform_admin }, token: 'test', organization, onChange: operation => operation() })
+}
+
+test('platform admins can create their first organization and select its generated ID', async () => {
+  assert.doesNotMatch(renderTree(organizationActions(false)), /创建组织/)
+  const dialog = elements(organizationActions(true), module.exports.ManagementDialog)[0]
+  assert.equal(dialog.props.label, '创建组织')
+  const original = globalThis.fetch
+  const org_id = webcrypto.randomUUID()
+  globalThis.fetch = async (url, options) => {
+    assert.match(url, /\/api\/admin\/organizations$/)
+    assert.deepEqual(JSON.parse(options.body), { name: '南区' })
+    return Response.json({ org_id, name: '南区' }, { status: 201 })
+  }
+  try { assert.equal(await dialog.props.onSave(' 南区 '), org_id) } finally { globalThis.fetch = original }
 })

@@ -12,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember, removeVehicle, removeMember, revokeAssignment,
+  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -646,12 +646,28 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
   </div>
 }
 
+export function OrganizationActions({ context, disabled, token, onChange }: {
+  context: AdminContext
+  disabled: boolean
+  token: string
+  onChange: (operation: () => Promise<string>) => Promise<void>
+}) {
+  return <div className="flex flex-wrap gap-2">
+    {context.platform_admin && <ManagementDialog label="创建组织" initialName="" disabled={disabled}
+      onSave={name => onChange(async () => (await createOrganization(token, name)).org_id)} />}
+  </div>
+}
+
 export default function Admin() {
   const navigate = useNavigate()
   const auth = useAuth()
   const [context, setContext] = useState<AdminContext>()
-  const orgId = auth.organizationId
-  const setOrgId = auth.selectOrganization
+  // Management can include organizations without an operational membership.
+  const [selection, setSelection] = useState('')
+  const organization = context?.organizations.find(org => org.org_id === selection)
+    ?? context?.organizations.find(org => org.org_id === auth.organizationId)
+    ?? context?.organizations[0]
+  const orgId = organization?.org_id ?? ''
   const [people, setPeople] = useState<ManagedPerson[]>([])
   const [vehicles, setVehicles] = useState<ManagedVehicle[]>([])
   const [loading, setLoading] = useState(false)
@@ -723,6 +739,15 @@ export default function Admin() {
       setNotice('已保存，正在刷新列表。')
     } finally { setSaving(false) }
   }
+  const changeOrganization = async (operation: () => Promise<string>) => {
+    await saveAction(async () => {
+      const next = await operation()
+      setSelection(next)
+      setQuery('')
+      setContextRevision(value => value + 1)
+      auth.refreshOrganizations()
+    })
+  }
   const actions = token ? {
     disabled: saving || loading || auth.controlBusy,
     selfId: auth.authorizationContext?.mode === 'managed' ? auth.authorizationContext.user_id : undefined,
@@ -755,14 +780,15 @@ export default function Admin() {
     {token && context && <>
       <div className="flex flex-wrap items-end justify-between gap-4">
       <label className="w-full max-w-sm space-y-2 text-sm text-slate-400"><span>当前组织</span><select className={fieldClass} disabled={saving} value={orgId} onChange={event => {
-        setReady(false); setError(''); setNotice(''); setQuery(''); setEditingUserId(''); setOrgId(event.target.value)
+        setReady(false); setError(''); setNotice(''); setQuery(''); setEditingUserId(''); setSelection(event.target.value); auth.selectOrganization(event.target.value)
       }}>
-        {auth.organizations.map(org => <option key={org.org_id} value={org.org_id}>{org.name}</option>)}
+        {context.organizations.map(org => <option key={org.org_id} value={org.org_id}>{org.name}</option>)}
       </select></label>
+      <OrganizationActions context={context} token={token} disabled={loading || saving || auth.controlBusy} onChange={changeOrganization} />
       <span className="text-sm text-sky-200">{context.platform_admin ? '平台管理员' : '组织管理员'}</span>
       </div>
       {!context.organizations.length && <p>当前账号没有可管理的组织。</p>}
-      {orgId && context.organizations.some(org => org.org_id === orgId) && <>
+      {organization && <>
         <AdminTabs value={tab} onChange={changeTab} peopleCount={people.length} vehicleCount={vehicles.length} />
         <section id={`admin-panel-${tab}`} role="tabpanel" aria-labelledby={`admin-tab-${tab}`} tabIndex={0} className="space-y-6 outline-none">
           {tab === 'people' && <details className="rounded-xl border border-slate-800 p-4 text-sm">
