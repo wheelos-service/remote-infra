@@ -1,3 +1,4 @@
+import { VehicleId } from './VehicleId'
 import { useEffect, useRef } from 'react'
 import { ChevronRight, TriangleAlert, Video, VideoOff } from 'lucide-react'
 import type { OverviewVehicle } from '../lib/fleet-overview'
@@ -63,10 +64,10 @@ export default function VehicleDirectory(props: DirectoryProps) {
           return <tr key={row.id}>
             <th scope="row">
               <button type="button" className="row-action" disabled={!canObserve} onClick={() => select(row.id)}
-                aria-label={driving ? `进入 ${row.id} 工作台` : `查看车辆 ${row.id}`}>
-                <strong>{row.id}</strong>
-                <span>{row.name.replace(`${row.id} · `, '')}</span>
+                aria-label={driving ? `进入 ${row.name} 工作台` : `查看车辆 ${row.name}`}>
+                <strong>{row.name}</strong>
               </button>
+              <VehicleId id={row.id} />
             </th>
             <td className="connection-cell"><Connection online={row.online} /></td>
             <td className="mode-cell">{row.modeLabel}</td>
@@ -79,7 +80,7 @@ export default function VehicleDirectory(props: DirectoryProps) {
               <td className="motion-cell">{row.speed === null ? '状态未知' : Math.abs(row.speed) < 0.1 ? '停车' : '行驶'}
                 <span className="ml-3 text-slate-400">{row.speed?.toFixed(1) ?? '—'} km/h</span>
               </td>
-              <td className="alert-cell"><button type="button" aria-label={`查看 ${row.id} 告警`} onClick={() => props.onAlerts(row.id)}
+              <td className="alert-cell"><button type="button" aria-label={`查看 ${row.name} 告警`} onClick={() => props.onAlerts(row.id)}
                 className="row-alert text-slate-400" data-severity={alert?.severity}>
                 {alert && <TriangleAlert size={15} aria-hidden="true" />}
                 {authenticated ? '未接入' : alert ? `待恢复 ${alert.pending} 项 · 最高${severityLabel(alert.severity)}` : '记录中无待恢复告警'}

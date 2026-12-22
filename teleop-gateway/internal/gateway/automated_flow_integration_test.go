@@ -20,7 +20,7 @@ import (
 	"net/mail"
 	"net/url"
 	"os"
-	"os/exec"
+
 	"path/filepath"
 	"regexp"
 	"strconv"
@@ -220,10 +220,13 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 		Name: "Device-code vehicle", Serial: "ACTUAL-TEST-SN", Platform: "test"}
 	created := call("POST", "/api/v1/device-enrollments", "", signEnrollment(enrollment, "create", privateKey), 201)
 	enrollmentAdmin := "/api/admin/organizations/" + f.orgID + "/device-enrollments"
-	call("POST", enrollmentAdmin+"/lookup", adminToken, map[string]any{"user_code": created["user_code"]}, 200)
+	view := call("POST", enrollmentAdmin+"/lookup", adminToken, map[string]any{"user_code": created["user_code"]}, 200)
 	approved := call("POST", enrollmentAdmin+"/"+enrollment.RequestID+"/approve", adminToken,
-		map[string]any{"name": "Device-code vehicle", "vehicle_number": "enrolled-001"}, 202)
-	await(approved["operation_id"].(string), "awaiting_install")
+		map[string]any{"name": "Device-code vehicle", "vehicle_number": "enrolled-001", "expected_fingerprint": view["fingerprint"]}, 202)
+	readyVehicle := await(approved["operation_id"].(string), "awaiting_install")
+	if readyVehicle["name"] != "Device-code vehicle" || readyVehicle["vehicle_id"] != approved["vehicle_id"] {
+		t.Fatal("enrollment lost vehicle name or ID")
+	}
 	enrollment.DeviceCode = created["device_code"].(string)
 	enrollment.Name, enrollment.Serial, enrollment.Platform = "", "", ""
 	ready := call("POST", "/api/v1/device-enrollments/token", "", signEnrollment(enrollment, "poll", privateKey), 200)
@@ -233,24 +236,30 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 	if provisioned["client_secret"] != retried["client_secret"] {
 		t.Fatal("proof-authenticated lost-response retry changed credentials")
 	}
-	deviceGrant, err := http.PostForm(provisioned["token_url"].(string), url.Values{
-		"grant_type": {"client_credentials"}, "client_id": {provisioned["client_id"].(string)},
-		"client_secret": {provisioned["client_secret"].(string)}, "scope": {"teleop:vehicle"},
-	})
-	if err != nil {
-		t.Fatal("device-code vehicle grant failed")
+	verifyInstallation := func(provisioned map[string]any, expectedID string) {
+		deviceGrant, err := http.PostForm(provisioned["token_url"].(string), url.Values{
+			"grant_type": {"client_credentials"}, "client_id": {provisioned["client_id"].(string)},
+			"client_secret": {provisioned["client_secret"].(string)}, "scope": {"teleop:vehicle"},
+		})
+		if err != nil {
+			t.Fatal("device-code vehicle grant failed")
+		}
+		var granted struct {
+			AccessToken string `json:"access_token"`
+		}
+		err = json.NewDecoder(io.LimitReader(deviceGrant.Body, 65536)).Decode(&granted)
+		deviceGrant.Body.Close()
+		if err != nil || granted.AccessToken == "" {
+			t.Fatal("device-code vehicle grant returned no access token")
+		}
+		enrolledVehicle := provisioned["vehicle_id"].(string)
+		if enrolledVehicle != expectedID || call("GET", "/api/auth/me", granted.AccessToken, nil, 200)["Name"] != expectedID {
+			t.Fatal("unexpected vehicle identity")
+		}
+		call("GET", "/api/vehicles/"+enrolledVehicle+"/device-auth-check", granted.AccessToken, nil, 204)
+		call("POST", "/api/vehicles/"+enrolledVehicle+"/installation-complete", granted.AccessToken, map[string]any{}, 204)
 	}
-	var granted struct {
-		AccessToken string `json:"access_token"`
-	}
-	err = json.NewDecoder(io.LimitReader(deviceGrant.Body, 65536)).Decode(&granted)
-	deviceGrant.Body.Close()
-	if err != nil || granted.AccessToken == "" {
-		t.Fatal("device-code vehicle grant returned no access token")
-	}
-	enrolledVehicle := provisioned["vehicle_id"].(string)
-	call("GET", "/api/vehicles/"+enrolledVehicle+"/device-auth-check", granted.AccessToken, nil, 204)
-	call("POST", "/api/vehicles/"+enrolledVehicle+"/installation-complete", granted.AccessToken, map[string]any{}, 204)
+	verifyInstallation(provisioned, approved["vehicle_id"].(string))
 	call("POST", "/api/v1/device-enrollments/complete", "", signEnrollment(enrollment, "complete", privateKey), 404)
 	if os.Getenv("VEHICLE_BOOTSTRAP_TEST_BINARY") != "" {
 		client := newVehicleBootstrapClient(t, server.URL)
@@ -262,9 +271,9 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 		waitForBootstrap(t, 12*time.Second, "actual Casdoor device approval", func() bool {
 			return f.db.QueryRow(`SELECT enrollment_id,user_code FROM authz_device_enrollments WHERE enrollment_id=$1`, client.enrollmentID()).Scan(&enrollmentID, &userCode) == nil
 		})
-		call("POST", enrollmentAdmin+"/lookup", adminToken, map[string]any{"user_code": userCode}, 200)
+		cppView := call("POST", enrollmentAdmin+"/lookup", adminToken, map[string]any{"user_code": userCode}, 200)
 		approval := call("POST", enrollmentAdmin+"/"+enrollmentID+"/approve", adminToken,
-			map[string]any{"name": "Actual C++ vehicle", "vehicle_number": "cpp-actual-001"}, 202)
+			map[string]any{"name": "Actual C++ vehicle", "vehicle_number": "cpp-actual-001", "expected_fingerprint": cppView["fingerprint"]}, 202)
 		operationID := approval["operation_id"].(string)
 		await(operationID, "awaiting_install")
 		waitForBootstrap(t, 60*time.Second, "lost acknowledgment after actual installation", func() bool {
@@ -313,9 +322,9 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 			recoveryView["operation_id"] != operationID || recoveryView["recovery"] != true {
 			t.Fatal("actual credential failure lost its original organization/vehicle binding")
 		}
-		call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{}, 409)
+		call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{"expected_fingerprint": recoveryView["fingerprint"]}, 409)
 		f.runtime.maintenance = true
-		call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{}, 409)
+		call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{"expected_fingerprint": recoveryView["fingerprint"]}, 409)
 		t.Log("real credential recovery: waiting the actual 11-minute Gateway quiet window; no test-clock advance or drain bypass")
 		waitForBootstrap(t, 12*time.Minute, "actual safe maintenance quiet window", func() bool {
 			quietUntil, err := f.store.DrainQuietUntil(ctx)
@@ -324,7 +333,7 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 			}
 			return !quietUntil.IsZero() && !time.Now().Before(quietUntil)
 		})
-		rotated := call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{}, 202)
+		rotated := call("POST", enrollmentAdmin+"/"+recoveryID+"/approve", adminToken, map[string]any{"expected_fingerprint": recoveryView["fingerprint"]}, 202)
 		f.runtime.maintenance = false
 		if rotated["operation_id"] != operationID {
 			t.Fatal("actual recovery created another provisioning operation")
@@ -421,23 +430,12 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 	if err != nil || denied["access_token"] != nil {
 		t.Fatal("previously delivered secret obtained a new grant after explicit recovery")
 	}
-	ticketPath, devicePath := filepath.Join(directory, "ticket"), filepath.Join(directory, "device.json")
-	if err := os.WriteFile(ticketPath, []byte(token), 0600); err != nil {
-		t.Fatal(err)
-	}
-	installer := filepath.Join("..", "..", "..", "..", "infra", "scripts", "install-vehicle-auth.py")
-	command := exec.CommandContext(ctx, "python3", installer, "--gateway", server.URL,
-		"--vehicle-id", vehicleID, "--ticket-file", ticketPath, "--output", devicePath, "--allow-insecure-localhost")
-	if output, err := command.CombinedOutput(); err != nil {
-		t.Fatalf("actual installer failed: %v; %s", err, output)
-	}
+	// The mixed-configuration Python installer is retired. Verify the
+	// rotated ticket through the actual provider and Gateway endpoints.
+	verifyInstallation(call("POST", "/api/vehicle/install", token, map[string]any{}, 200), vehicleID)
 	await(id, "completed")
 	if err := f.db.QueryRow(`SELECT credential_ciphertext FROM authz_onboarding_operations WHERE operation_id=$1`, id).Scan(&ciphertext); err != nil || len(ciphertext) != 0 {
 		t.Fatal("completed installation retained its recoverable permanent credential")
-	}
-	installed, err := os.Stat(devicePath)
-	if err != nil || installed.Mode().Perm() != 0600 {
-		t.Fatal("actual installer did not preserve protected device configuration")
 	}
 	call("POST", "/api/vehicle/install", token, map[string]any{}, 401)
 	personInput := map[string]any{"kind": "person", "name": "Actual invited viewer",
@@ -612,7 +610,7 @@ func TestAutomatedOnboardingActualFlow(t *testing.T) {
 		t.Fatal("subsequent explicit assignment failed")
 	}
 	call("GET", "/api/vehicles/"+vehicleID+"/state", personnelAccess, nil, 200)
-	t.Log("Actual native invitation link/reset/PKCE, default organization read with no execution, preserved explicit assignment, generated vehicle ID and protected installation passed")
+	t.Log("Actual native invitation link/reset/PKCE, default organization read with no execution, preserved explicit assignment, generated vehicle ID and credential rotation passed")
 }
 
 func mailpkgRead(raw string) (string, error) {

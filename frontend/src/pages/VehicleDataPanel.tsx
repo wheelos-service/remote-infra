@@ -11,6 +11,7 @@ import { useMockFleet } from '../app/MockFleetProvider'
 
 interface Props {
   vehicleId: string
+  vehicleName?: string
   accessToken?: string
   preview?: boolean
   mode?: 'details' | 'alerts' | 'tasks'
@@ -24,7 +25,7 @@ const statusLabels: Record<string, string> = {
   unknown: '结果未知 · 对账中', succeeded: '查询已回答 / 模拟已完成', rejected: '已拒绝',
 }
 
-const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = false, mode = 'details' }) => {
+const VehicleDataPanel: React.FC<Props> = ({ vehicleId, vehicleName, accessToken, preview = false, mode = 'details' }) => {
   const live = useVehicleData(vehicleId, accessToken, !preview)
   const mockFleet = useMockFleet()
   const data = mockFleet.enabled ? mockFleet.data[vehicleId] : preview ? createPreviewData(vehicleId) : live.data
@@ -94,7 +95,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, accessToken, preview = f
   return (
     <section className="space-y-3 pane p-4">
       <header className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm text-slate-100">车辆 {vehicleId} · {mode === 'tasks' ? '持久任务' : mode === 'alerts' ? 'Monitor 事件' : 'Monitor 健康与数据运维'}</h2>
+        <h2 className="text-sm text-slate-100">车辆 {vehicleName || mockFleet.vehicles?.entries.find(entry => entry.vehicle_id === vehicleId)?.name || vehicleId} · {mode === 'tasks' ? '持久任务' : mode === 'alerts' ? 'Monitor 事件' : 'Monitor 健康与数据运维'}</h2>
         <span className="text-xs text-amber-200">{preview ? '固定预览 · 不执行操作' : current ? '业务接口在线（不代表车端在线）' : '缓存 / 未收到数据'}</span>
       </header>
       {live.loading && !preview && <p className="text-xs text-slate-400">正在读取常在线数据…</p>}

@@ -1,3 +1,4 @@
+import { VehicleId } from '../components/VehicleId'
 import { cameraInstruments } from '../lib/camera-state'
 import React, { useState } from 'react'
 import { ArrowLeft, ArrowUpRight, Camera, MapPinOff } from 'lucide-react'
@@ -79,14 +80,15 @@ export function VehicleMonitorDetail({ row, entry, data, group, onBack, onDrive,
   const profile = data?.profile
   const profileAge = profile ? Math.max(0, (data?.server_time_ms ?? 0) - profile.received_at_ms) + Math.max(0, performance.now() - entry.receivedAtClientMs) : null
   return <div className="monitor-detail" data-testid="vehicle-monitor-detail">
-    <DebugSection title={`${row.id} · 检查明细`}>
+    <DebugSection title={`${row.name} · 检查明细`}>
       <dl>{checks.map(check => <div key={check.key}>
         <dt>{check.key} · {check.status}</dt><dd>{check.detail}</dd>
       </div>)}</dl>
     </DebugSection>
     <header className="page-title">
       <button type="button" onClick={onBack} className="action"><ArrowLeft size={16} aria-hidden="true" />返回车辆列表</button>
-      <h1>{row.id}</h1>
+      <h1>{row.name}</h1>
+      <VehicleId id={row.id} />
       <Connection online={row.online} />
       <span>{row.modeLabel}</span>
       <button type="button" onClick={onAlerts} className="ml-auto flex items-center gap-2 text-slate-400" data-severity={pending ? group?.severity : undefined}>
@@ -140,7 +142,7 @@ export function VehicleMonitorDetail({ row, entry, data, group, onBack, onDrive,
       <h2 className="text-sm font-medium">车辆信息</h2>
       <dl className="mt-4 grid grid-cols-1 gap-5 text-sm md:grid-cols-2">
         {[
-          ['车辆编号', row.id], ['车辆名称', row.name], ['车型', profile?.payload.model ?? '未提供'],
+          ['车辆名称', row.name], ['车型', profile?.payload.model ?? '未提供'],
           ['软件版本', profile?.payload.software_version ?? '未提供'], ['地图版本 / 标识', profile?.payload.map_id ?? '未提供'],
           ['资料更新', profile ? `${time(profile.received_at_ms)} · ${duration(profileAge)}` : '未提供'],
         ].map(([label, value]) => <div key={label} className="min-w-0"><dt className="text-slate-500">{label}</dt><dd className="mt-2 break-words text-slate-200">{value}</dd></div>)}

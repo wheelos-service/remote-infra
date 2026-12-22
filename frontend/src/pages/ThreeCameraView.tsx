@@ -175,7 +175,7 @@ export default function ThreeCameraView({
   const layout = instruments ? 'immersive' : singleFront ? 'single' : !fullscreen && focused ? 'focused' : 'triple'
   return <section ref={wall} className={fullscreen ? 'camera-wall fixed' : 'camera-wall'} aria-label={rear ? '倒车视频' : '前视视频'}>
     <header className="camera-toolbar">
-      <Title className="camera-title">{vehicleId}<span> · {rear ? '后视主画面' : singleFront ? '单路前视画面' : '三路前视画面'}</span></Title>
+      <Title className="camera-title">{readings.row.id === vehicleId && readings.row.name ? readings.row.name : vehicleId}<span> · {rear ? '后视主画面' : singleFront ? '单路前视画面' : '三路前视画面'}</span></Title>
       {reversing && <span role="status" className="text-amber-200">
         {readings.row.gear === 'R' ? '倒挡' : '挡位未知'}
         {singleFront || !tracks['rear-center'] ? ' · 后视不可用' : ''}

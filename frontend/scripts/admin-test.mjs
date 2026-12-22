@@ -569,7 +569,7 @@ test('recovery enrollment cannot override its bound vehicle, rejection and appro
     const html = renderTree(tree)
     assert.match(html, /恢复已有车辆凭据/)
     assert.match(html, /保留原车辆和组织绑定/)
-    assert.match(html, /已绑定车辆 ID：.*existing-car/)
+    assert.match(html, /已绑定车辆：existing-car.*车辆 ID<\/summary>.*existing-car/)
     assert.doesNotMatch(html, /name="vehicle_number"|name="vehicle_id"|name="name"/)
     elements(tree, 'button').find(button => button.props.children === '拒绝申请').props.onClick(); await settle()
     assert.deepEqual(requests[1].body, {})
@@ -1088,4 +1088,12 @@ test('vehicle rename preserves the selected ID and submits only the new name', a
   assert.equal(dialog.props.initialName, vehicle.name)
   await dialog.props.onSave('West')
   assert.deepEqual(calls, [[vehicle.vehicle_id, 'West']])
+})
+
+test('admin ID searches keep duplicate vehicle labels stable and show expandable details', () => {
+  const vehicles = ['v-00111111', 'v-00222222'].map(vehicle_id => ({ ...vehicle, vehicle_id }))
+  const html = renderDirectory({ ...baseProps, vehicles, tab: 'vehicles', query: 'v-00222222' })
+  assert.match(html, /Vehicle · 222222/)
+  assert.doesNotMatch(html, /111111/)
+  assert.match(html, /车辆 ID<\/summary><code[^>]*>v-00222222/)
 })

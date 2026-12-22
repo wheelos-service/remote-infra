@@ -81,7 +81,7 @@ export function overviewVehicle(entry: ReceivedVehicle, data: VehicleData | unde
   const health: FleetHealth = fault ? 'fault' : degraded ? 'degraded' : incomplete || !valid ? 'unknown' : 'ok'
   const control = directoryControl(entry, false, now)
   return {
-    id: entry.vehicle_id, name: entry.name, online,
+    id: entry.vehicle_id, name: entry.name.trim() || entry.vehicle_id, online,
     receiptAge: entry.received_at_ms === null ? null : Math.max(0, entry.server_time_ms - entry.received_at_ms) + elapsed,
     ...readings,
     health, healthLabel: health === 'fault' ? '故障' : health === 'degraded' ? '警告'

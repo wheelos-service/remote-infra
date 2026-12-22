@@ -30,6 +30,7 @@ function withinBudget(promise: Promise<void>, message: string): Promise<void> {
 
 type DrivingControlProps = {
   vehicleId: string
+  vehicleName?: string
   bearer: string
   requestBlocker?: string
   receiverReady?: boolean
@@ -62,7 +63,7 @@ export function DrivingControlPanel(props: DrivingControlProps) {
   return <ConfiguredControlPanel {...props} layouts={layouts} />
 }
 
-function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, trace, layouts }: DrivingControlProps & { layouts: GamepadLayouts }) {
+function ConfiguredControlPanel({ vehicleId, vehicleName, bearer, videoReady, verifyVideo, receiverReady = true, requestBlocker, onBusyChange, onIntent, onReadingsChange, diagnostics, trace, layouts }: DrivingControlProps & { layouts: GamepadLayouts }) {
   const v2GamepadMapping = layouts[0].mapping
   const controller = useRef<ControlSessionClient | undefined>(undefined)
   const sessionButton = useRef<HTMLButtonElement>(null)
@@ -484,7 +485,7 @@ function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, re
     <section className="pane control-panel">
       <header className="pane-header flex-wrap">
         <h2>远程驾驶控制</h2>
-        <span>{vehicleId || '未选择'} · {stateLabels[state]}</span>
+        <span>{vehicleName || vehicleId || '未选择'} · {stateLabels[state]}</span>
       </header>
       <div className="control-columns">
         <div>
@@ -616,7 +617,7 @@ function ConfiguredControlPanel({ vehicleId, bearer, videoReady, verifyVideo, re
           onClick={downloadDiagnostics}>导出近期遥操作诊断</button>
       </DebugSection>
       <div className="control-dock fixed inset-x-0 bottom-0 z-[60]">
-        <span>{vehicleId} · {stateLabels[state]} · {inputState.gamepadEnabled ? '手柄输入就绪' : '手柄输入待命'}</span>
+        <span>{vehicleName || vehicleId} · {stateLabels[state]} · {inputState.gamepadEnabled ? '手柄输入就绪' : '手柄输入待命'}</span>
         <button type="button" disabled={!ready} className="action" onClick={() => {
           disabledSession.current = controller.current
           stoppedSession.current = controller.current

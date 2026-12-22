@@ -71,9 +71,9 @@ cookie continuity from the actual delivered setup link and performs a new
 email/password public S256 PKCE login. It verifies default no-vehicle authority,
 later explicit selected authorization, generated organization/number/random
 vehicle IDs and idempotent submissions without stopping a live
-RTC reader. The actual Python installer redeems a one-time ticket, saves a
-mode-0600 configuration, obtains OAuth credentials and verifies identity/
-vehicle mapping before reporting completion. Explicit recovery rotates a
+RTC reader. The test redeems a one-time ticket directly, obtains OAuth credentials
+and verifies identity/vehicle mapping before reporting completion. The retired
+mixed-configuration Python installer is not invoked. Explicit recovery rotates a
 previously delivered secret; ticket replay is rejected.
 It additionally exercises signed device-code registration, manager lookup and
 approval, actual per-device OAuth provisioning, key-bound credential redemption

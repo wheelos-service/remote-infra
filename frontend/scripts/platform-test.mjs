@@ -300,3 +300,24 @@ test('simulation controller retains its original organization throughout its ses
     api.setRequestOrganization('')
   }
 })
+
+test('vehicle names and unique suffixes follow the directory through monitoring, driving, cameras and tasks', () => {
+  const member = { ...auth, accessToken: 'test', organizationId: orgA,
+    organizations: [{ org_id: orgA, name: 'Fleet', role: 'viewer', scope: 'none', vehicle_ids: [] }] }
+  const entries = ['v-1abcdef', 'v-2abcdef', 'v-fallback'].map(vehicle_id => ({
+    vehicle_id, name: vehicle_id === 'v-fallback' ? '  ' : '东区巡检', state: null,
+    received_at_ms: null, server_time_ms: Date.now(), online: false, control: { status: 'free', is_self: false },
+  }))
+  for (const page of ['fleet', 'monitor', 'drive', 'tasks']) {
+    const html = api.render(member, '/?page=' + page, entries)
+    assert.match(html, /东区巡检 · 1abcdef/)
+    assert.match(html, /东区巡检 · 2abcdef/)
+    assert.match(html, />v-fallback</)
+  }
+  const monitor = api.render(member, '/?page=monitor&vehicle=v-1abcdef&view=detail', entries)
+  assert.match(monitor, /<h1>东区巡检 · 1abcdef<\/h1>/)
+  assert.match(monitor, /车辆 ID<\/summary><code[^>]*>v-1abcdef/)
+  const drive = api.render(member, '/?page=drive&driveVehicle=v-2abcdef', entries)
+  assert.match(drive, /东区巡检 · 2abcdef · 远程驾驶工作台/)
+  assert.match(drive, /camera-title">东区巡检 · 2abcdef/)
+})

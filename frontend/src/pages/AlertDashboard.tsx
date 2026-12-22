@@ -48,7 +48,7 @@ export default function AlertDashboard({ groups, now, onOpen }: Props) {
         </header>
         {queue.map(group => <button type="button" key={group.vehicleId} className="alert-row"
           onClick={() => onOpen({ ...initialAlertFilters, selectedVehicle: group.vehicleId })}>
-          <strong>{group.vehicleId}</strong>
+          <strong>{group.name}</strong>
           <span>最高级别 <span data-severity={group.severity}>{severityLabel(group.severity)}</span> · 待恢复 {group.pending} 项</span>
           <span className="text-slate-400">{time(group.updatedAt)}</span>
           <span className="text-slate-300">{group.alerts.filter(item => item.state !== 'recovered').map(item => item.events.at(-1)?.message).join('；')}</span>

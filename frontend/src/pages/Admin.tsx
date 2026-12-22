@@ -1,3 +1,5 @@
+import { vehicleNames } from '../lib/vehicle-names'
+import { VehicleId } from '../components/VehicleId'
 import React, { useEffect, useRef, useState } from 'react'
 import { OperationsShell } from '../features/layout/OperationsLayout'
 import { DebugSection } from '../features/layout/DebugView'
@@ -65,6 +67,7 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
   }
 }) {
   const search = query.trim().toLocaleLowerCase()
+  const label = vehicleNames(vehicles)
   const filteredVehicles = vehicles.filter(item => `${item.name} ${item.vehicle_id}`.toLocaleLowerCase().includes(search))
   const filteredPeople = people.filter(item => `${item.name} ${item.user_id} ${roleLabels[item.role ?? ''] ?? ''}`.toLocaleLowerCase().includes(search))
   const count = tab === 'vehicles' ? filteredVehicles.length : filteredPeople.length
@@ -83,7 +86,7 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
       </tr></thead>
       <tbody className="divide-y divide-slate-800">
         {tab === 'vehicles' ? filteredVehicles.map(vehicle => <tr key={vehicle.vehicle_id} className="hover:bg-slate-900/60">
-          <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{vehicle.name}</p><p className="mt-1 break-all font-mono text-xs text-slate-400">{vehicle.vehicle_id}</p></th>
+          <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{label(vehicle.vehicle_id)}</p><VehicleId id={vehicle.vehicle_id} /></th>
           <td className="px-5 py-4"><DirectoryStatus value={vehicle.status} /></td>
           <td className="px-5 py-4"><details className="text-xs text-slate-400"><summary className="cursor-pointer">查看绑定</summary><p className="mt-2 max-w-xs break-all">subject: {vehicle.subject}</p></details>
             {actions && vehicle.status === 'active' && <ManagementDialog label="修改车辆名称" disabled={actions.disabled}
@@ -98,7 +101,7 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
           <td className="px-5 py-4"><DirectoryStatus value={person.status} /></td>
           <td className="px-5 py-4">{roleLabels[person.role ?? ''] ?? '未分配角色'}</td>
           <td className="max-w-xs px-5 py-4"><span className={person.scope === 'none' || !person.scope ? 'text-slate-400' : 'text-sky-200'}>{scopeLabels[person.scope ?? ''] ?? '无操作权限'}</span>
-            {person.scope === 'selected' && <p className="mt-1 break-words text-xs text-slate-400">{(person.vehicle_ids ?? []).map(id => vehicles.find(item => item.vehicle_id === id)?.name ?? id).join('、')}</p>}</td>
+            {person.scope === 'selected' && <p className="mt-1 break-words text-xs text-slate-400">{(person.vehicle_ids ?? []).map(id => label(id)).join('、')}</p>}</td>
           <td className="px-5 py-4">{actions?.selfId === person.user_id ? '本人' : <>
             <button className={buttonClass} disabled={actions?.disabled} onClick={() => onEdit(person.user_id)} aria-label={`配置 ${person.name} 的权限`}>配置权限</button>
             {actions && tab === 'permissions' && person.role && person.status === 'active' &&
@@ -141,6 +144,7 @@ export function RoleRangeFields({ role, scope, vehicleIds, vehicles, onRole, onS
   onRole: (role: Assignment['role']) => void; onScope: (scope: Assignment['scope']) => void
   onVehicles: (ids: string[]) => void; platformAdmin?: boolean
 }) {
+  const label = vehicleNames(vehicles)
   return <>
     <label>固定角色 <select className={fieldClass} value={role} onChange={event => {
       const nextRole = event.target.value as Assignment['role']
@@ -168,7 +172,7 @@ export function RoleRangeFields({ role, scope, vehicleIds, vehicles, onRole, onS
       {vehicles.map(vehicle => <label key={vehicle.vehicle_id} className="block">
         <input type="checkbox" checked={vehicleIds.includes(vehicle.vehicle_id)} onChange={event =>
           onVehicles(event.target.checked ? [...vehicleIds, vehicle.vehicle_id] : vehicleIds.filter(id => id !== vehicle.vehicle_id))} />
-        {' '}{vehicle.name} ({vehicle.vehicle_id}) · {vehicle.status}
+        {' '}{label(vehicle.vehicle_id)}
       </label>)}
       {!vehicles.length && <p>此组织尚无已登记车辆。</p>}
     </fieldset>}
@@ -319,13 +323,15 @@ export function OnboardingOperations({ operations, busy, onRetry, onRegistration
     {!operations.length && <p>暂无接入任务。</p>}
     {operations.map(operation => <article key={operation.id} className="space-y-2 break-words rounded border border-slate-700 p-3 text-sm">
       <p>{operation.name} · {operation.kind === 'person' ? '人员' : '车辆'} · {onboardingStatusLabel(registrationLinkAvailable(operation) ? 'awaiting_registration' : operation.status)}</p>
-      <p className="text-xs text-slate-400">接入任务 ID：{operation.id} · {operation.created_at}</p>
+      <details className="text-xs text-slate-400"><summary className="cursor-pointer">接入详情 · {operation.created_at}</summary>
+        <p>接入任务 ID：{operation.id}</p>
+        {operation.vehicle_id && <p>车辆 ID: {operation.vehicle_id}</p>}
+      </details>
       <DebugSection title={`接入任务 · ${operation.name}`}>
         <p>operation_id: {operation.id} · stage: {operation.stage} · {operation.created_at}</p>
         {operation.error_code && <p>诊断代码: {operation.error_code}</p>}
       </DebugSection>
       {operation.email && <p>{operation.email}</p>}
-      {operation.vehicle_id && <p>车辆 ID: {operation.vehicle_id}</p>}
       {operation.error_code === 'REGISTRATION_EXPIRED' && <p>链接已过期，请重新添加此用户名以生成新链接。</p>}
       {registrationLinkAvailable(operation) && <button className={primaryButtonClass} disabled={busy} onClick={() => onRegistrationLink?.(operation.id)}><Copy size={14} aria-hidden="true" />复制注册链接</button>}
       {operation.kind === 'person' && operation.status === 'completed' && <p>{operation.email ? '账号设置邀请已处理。' : '用户已在 Casdoor 完成注册。'}</p>}
@@ -368,7 +374,7 @@ export function CopyText({ value, label }: { value: string; label: string }) {
 }
 
 export function VehicleRegistration(props: {
-  orgId: string; token: string; disabled: boolean; onDirectoryChange: () => void; onOperationFound?: (id: string) => void
+  orgId: string; token: string; vehicles?: ManagedVehicle[]; disabled: boolean; onDirectoryChange: () => void; onOperationFound?: (id: string) => void
 }) {
   return <section className="space-y-5 rounded-xl border border-slate-700 bg-slate-900/60 p-5">
     <h2 className="font-medium text-sky-200">注册车辆</h2>
@@ -384,8 +390,8 @@ function formatDeviceFingerprint(fingerprint: string): string {
   return `${prefix.slice(0, 4)}-${prefix.slice(4, 8)}-${prefix.slice(8, 12)}-${prefix.slice(12, 16)} (${fingerprint})`
 }
 
-export function DeviceEnrollmentPanel({ orgId, token, disabled, onDirectoryChange, onOperationFound }: {
-  orgId: string; token: string; disabled: boolean; onDirectoryChange: () => void; onOperationFound?: (id: string) => void
+export function DeviceEnrollmentPanel({ orgId, token, vehicles = [], disabled, onDirectoryChange, onOperationFound }: {
+  orgId: string; token: string; vehicles?: ManagedVehicle[]; disabled: boolean; onDirectoryChange: () => void; onOperationFound?: (id: string) => void
 }) {
   const [userCode, setUserCode] = useState('')
   const [verifiedFingerprint, setVerifiedFingerprint] = useState('')
@@ -478,7 +484,8 @@ export function DeviceEnrollmentPanel({ orgId, token, disabled, onDirectoryChang
       </div>
       <p role="status">{status || '未知状态，不能审批'}</p>
       {record.recovery && <p>恢复已有车辆凭据，保留原车辆和组织绑定。</p>}
-      {record.vehicle_id && <p>已绑定车辆 ID：<span className="break-all font-mono">{record.vehicle_id}</span></p>}
+      {record.vehicle_id && <div>已绑定车辆：{vehicleNames(vehicles)(record.vehicle_id)}
+        <VehicleId id={record.vehicle_id} /></div>}
       {record.error_code && <DebugSection title="车辆登记">诊断代码：{record.error_code}</DebugSection>}
       {record.operation_id && <div className="space-y-1">
         <p className="break-all">接入任务 ID：{record.operation_id}</p>
@@ -602,7 +609,10 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
     if (['completed', 'awaiting_install'].includes(operation.status)) directoryChange.current()
   }
   const kind = tab === 'vehicles' ? 'vehicle' : tab === 'people' ? 'person' : undefined
+  const label = vehicleNames(vehicles)
   const visibleOperations = operations.filter(operation => !kind || operation.kind === kind)
+    .map(op => op.vehicle_id && vehicles.some(vehicle => vehicle.vehicle_id === op.vehicle_id)
+      ? { ...op, name: label(op.vehicle_id) } : op)
   const pendingCount = visibleOperations.filter(operation => operation.status !== 'completed').length
   return <div hidden={tab === 'permissions'} className="space-y-5">
     {error && <AdminNotice error={error} />}
@@ -834,7 +844,7 @@ export default function Admin() {
             请以保存成功后的权限列表为准。若保存时提示需要维护排空，请联系运维处理后手动重试；被拒绝的修改不会自动生效。{context.onboarding_enabled && '新增人员和车辆不需要中断已有会话。'}
           </div>}
           {!context.onboarding_enabled && <p className="rounded-lg border border-amber-500/30 p-4 text-sm text-amber-200">手工预配试点：请先由平台运维在 Casdoor 创建身份，并核实可信 issuer 下的 subject，再创建绑定。本界面不是邀请流程，不生成账号密码、车辆凭据或密钥。保存前需维护排空。</p>}
-          {context.onboarding_enabled && tab === 'vehicles' && <VehicleRegistration key={orgId + ':' + token}
+          {context.onboarding_enabled && tab === 'vehicles' && <VehicleRegistration vehicles={vehicles} key={orgId + ':' + token}
             orgId={orgId} token={token} disabled={loading || saving || !ready}
             onOperationFound={() => setEnrollmentRevision(value => value + 1)}
             onDirectoryChange={() => setRevision(value => value + 1)} />}

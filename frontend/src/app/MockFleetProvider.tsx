@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useMemo, useState } from 'react'
+import { namedVehicles } from '../lib/vehicle-names'
 import { fleetMapSchema, mapCatalogSchema, type FleetMap, type MapCatalog } from '../lib/fleet-map'
 import { createMockFleet, createMockVehicleData, yardMap, yardSample } from '../lib/mock-fleet'
 import type { VehiclesState } from '../hooks/use-vehicles'
@@ -107,7 +108,7 @@ export function MockFleetProvider({ children, defaultEnabled = false }: React.Pr
     const data = Object.fromEntries(vehicles.entries.map((entry) => [
       entry.vehicle_id, createMockVehicleData(entry.vehicle_id, currentMap, clock.elapsed, epoch.wall),
     ]))
-    return { vehicles, data, yard }
+    return { vehicles: { ...vehicles, entries: namedVehicles(vehicles.entries) }, data, yard }
   }, [enabled, currentMap, clock, epoch, demo])
   return <Context.Provider value={{
     enabled, map: currentMap, catalog, selectedMap, error, paused, ...snapshot, selectMap, setPaused, reset,

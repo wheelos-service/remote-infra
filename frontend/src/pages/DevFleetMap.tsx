@@ -120,12 +120,12 @@ export default function DevFleetMap({ map, rows, selected, focusPosition, onSele
             const color = markerColor(row)
             const old = !row.online || !row.localizationFresh
             const chosen = row.id === selected
-            return <g key={row.id} data-vehicle={row.id} role="button" tabIndex={0} aria-label={`选择 ${row.id}`} aria-pressed={chosen}
+            return <g key={row.id} data-vehicle={row.id} role="button" tabIndex={0} aria-label={`选择 ${row.name}`} aria-pressed={chosen}
               className="vehicle-marker"
               onClick={() => onSelect(row.id)} onKeyDown={(event) => {
                 if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); onSelect(row.id) }
               }}>
-              <title>{row.id} · {row.modeLabel} · {row.healthLabel} · {row.locationReason}</title>
+              <title>{row.name} · {row.modeLabel} · {row.healthLabel} · {row.locationReason}</title>
               <g transform={`translate(${position.x} ${position.y})`}>
                 <circle r="16" fill="transparent" />
                 {chosen && <circle r="18" fill="var(--selection)" stroke="var(--interactive)" strokeWidth="2" />}
@@ -140,7 +140,7 @@ export default function DevFleetMap({ map, rows, selected, focusPosition, onSele
                   stroke={chosen ? 'var(--interactive)' : 'var(--line)'} />
                 <circle cx="11" cy="13" r="3.5" fill={color} />
                 <text x="21" y="17.5" fill={chosen ? 'var(--interactive)' : 'var(--ink)'} fontSize="12" fontWeight="600" className="font-mono">
-                  {row.id.length > 7 ? row.id.slice(0, 6) + '…' : row.id}
+                  {Array.from(row.name).length > 7 ? Array.from(row.name).slice(0, 6).join('') + '…' : row.name}
                 </text>
                 <text textAnchor="end" x={markerSize.width - 8} y="17.5" fill={old ? color : 'var(--secondary-text)'} fontSize="12">{old ? '旧位置' : row.gear}</text>
               </g>}
