@@ -97,13 +97,13 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }
               onSave={() => actions.removeVehicle(vehicle.vehicle_id)} />}
           </td>
         </tr>) : filteredPeople.map(person => <tr key={person.user_id} className="hover:bg-slate-900/60">
-          <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{person.name}</p><details className="mt-1 text-xs text-slate-400"><summary className="cursor-pointer">身份详情</summary><p className="mt-2 max-w-xs break-all">ID: {person.user_id}<br />subject: {person.subject}</p></details></th>
+          <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{person.name || person.user_id}</p><details className="mt-1 text-xs text-slate-400"><summary className="cursor-pointer">身份详情</summary><p className="mt-2 max-w-xs break-all">ID: {person.user_id}<br />subject: {person.subject}</p></details></th>
           <td className="px-5 py-4"><DirectoryStatus value={person.status} /></td>
           <td className="px-5 py-4">{roleLabels[person.role ?? ''] ?? '未分配角色'}</td>
           <td className="max-w-xs px-5 py-4"><span className={person.scope === 'none' || !person.scope ? 'text-slate-400' : 'text-sky-200'}>{scopeLabels[person.scope ?? ''] ?? '无操作权限'}</span>
             {person.scope === 'selected' && <p className="mt-1 break-words text-xs text-slate-400">{(person.vehicle_ids ?? []).map(id => label(id)).join('、')}</p>}</td>
           <td className="px-5 py-4">{actions?.selfId === person.user_id ? '本人' : <>
-            <button className={buttonClass} disabled={actions?.disabled} onClick={() => onEdit(person.user_id)} aria-label={`配置 ${person.name} 的权限`}>配置权限</button>
+            <button className={buttonClass} disabled={actions?.disabled} onClick={() => onEdit(person.user_id)} aria-label={`配置 ${person.name || person.user_id} 的权限`}>配置权限</button>
             {actions && tab === 'permissions' && person.role && person.status === 'active' &&
               <ManagementDialog label="撤销权限" disabled={actions.disabled}
                 description={`确认撤销「${person.name || person.user_id}」的角色和操作权限？该成员仍可查看组织车辆和实时视频。`}
@@ -201,7 +201,7 @@ export function AdminForms({ platformAdmin, people, vehicles, disabled, onPerson
       }}>
         <h2>绑定已预配的人员身份</h2>
         <fieldset disabled={disabled} className="flex flex-col gap-2">
-          <label>人员名称 <input className={fieldClass} name="name" required maxLength={200} /></label>
+          <label>用户名 <input className={fieldClass} name="name" required maxLength={200} /></label>
           <label>已核实的 Casdoor subject <input className={fieldClass} name="subject" required autoComplete="off" /></label>
           <button className={buttonClass} type="submit">创建人员绑定</button>
         </fieldset>
@@ -236,7 +236,7 @@ export function AdminForms({ platformAdmin, people, vehicles, disabled, onPerson
           setVehicleIds(person?.vehicle_ids ?? [])
         }}>
           <option value="">选择已有人员</option>
-          {people.map(person => <option key={person.user_id} value={person.user_id}>{person.name} · {roleLabels[person.role ?? ''] ?? '未分配角色'} ({person.user_id.slice(0, 8)})</option>)}
+          {people.map(person => <option key={person.user_id} value={person.user_id}>{person.name || person.user_id} · {roleLabels[person.role ?? ''] ?? '未分配角色'}</option>)}
         </select></label>
         <RoleRangeFields role={role} scope={scope} vehicleIds={vehicleIds} vehicles={vehicles}
           onRole={setRole} onScope={setScope} onVehicles={setVehicleIds} platformAdmin={platformAdmin} />
@@ -518,8 +518,8 @@ export function DeviceEnrollmentPanel({ orgId, token, vehicles = [], disabled, o
   </section>
 }
 
-export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disabled, onDirectoryChange, tab, children, enrollmentRevision = 0 }: {
-  orgId: string; token: string; platformAdmin: boolean; vehicles: ManagedVehicle[]; disabled: boolean; onDirectoryChange: () => void
+export function OnboardingManager({ orgId, token, platformAdmin, people = [], vehicles, disabled, onDirectoryChange, tab, children, enrollmentRevision = 0 }: {
+  orgId: string; token: string; platformAdmin: boolean; people?: ManagedPerson[]; vehicles: ManagedVehicle[]; disabled: boolean; onDirectoryChange: () => void
   tab?: AdminTab; children?: React.ReactNode; enrollmentRevision?: number
 }) {
   const [operations, setOperations] = useState<OnboardingOperation[]>([])
@@ -610,9 +610,13 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
   }
   const kind = tab === 'vehicles' ? 'vehicle' : tab === 'people' ? 'person' : undefined
   const label = vehicleNames(vehicles)
-  const visibleOperations = operations.filter(operation => !kind || operation.kind === kind)
-    .map(op => op.vehicle_id && vehicles.some(vehicle => vehicle.vehicle_id === op.vehicle_id)
-      ? { ...op, name: label(op.vehicle_id) } : op)
+  const names = new Map(people.map(person => [person.user_id, person.name]))
+  const vehicleIds = new Set(vehicles.map(vehicle => vehicle.vehicle_id))
+  const visibleOperations = operations.filter(operation => !kind || operation.kind === kind).map(op => {
+    if (op.vehicle_id && vehicleIds.has(op.vehicle_id)) return { ...op, name: label(op.vehicle_id) }
+    if (op.user_id) return { ...op, name: names.get(op.user_id) || op.name }
+    return op
+  })
   const pendingCount = visibleOperations.filter(operation => operation.status !== 'completed').length
   return <div hidden={tab === 'permissions'} className="space-y-5">
     {error && <AdminNotice error={error} />}
@@ -850,11 +854,11 @@ export default function Admin() {
             onDirectoryChange={() => setRevision(value => value + 1)} />}
           {ready && <>
           <label className="relative block max-w-sm"><Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-3 text-slate-500" />
-            <input type="search" aria-label={tab === 'vehicles' ? '搜索车辆名称或编号' : '搜索人员名称或角色'} placeholder={tab === 'vehicles' ? '搜索车辆名称或编号…' : '搜索人员名称或角色…'} className={`${fieldClass} pl-9`} value={query} onChange={event => setQuery(event.target.value)} />
+            <input type="search" aria-label={tab === 'vehicles' ? '搜索车辆名称或编号' : '搜索用户名、ID 或角色'} placeholder={tab === 'vehicles' ? '搜索车辆名称或编号…' : '搜索用户名、ID 或角色…'} className={`${fieldClass} pl-9`} value={query} onChange={event => setQuery(event.target.value)} />
           </label>
           {!context.onboarding_enabled && tab !== 'permissions' && <AdminDirectory actions={actions} tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
           </>}
-          {context.onboarding_enabled && <OnboardingManager key={orgId} orgId={orgId} token={token} tab={tab}
+          {context.onboarding_enabled && <OnboardingManager people={people} key={orgId} orgId={orgId} token={token} tab={tab}
             enrollmentRevision={enrollmentRevision}
             platformAdmin={context.platform_admin} vehicles={vehicles} disabled={loading || saving || !ready}
             onDirectoryChange={() => setRevision(value => value + 1)}>

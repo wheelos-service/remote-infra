@@ -1097,3 +1097,12 @@ test('admin ID searches keep duplicate vehicle labels stable and show expandable
   assert.doesNotMatch(html, /111111/)
   assert.match(html, /车辆 ID<\/summary><code[^>]*>v-00222222/)
 })
+
+test('member directory supports ID search without exposing IDs as the primary label', () => {
+  const props = { ...baseProps, people: [{ ...person, name: '林一' }], query: person.user_id, tab: 'people' }
+  const html = renderDirectory(props)
+  assert.match(html, />林一<.*身份详情.*user-1/)
+  assert.doesNotMatch(html, /修改用户名/)
+  const legacy = renderDirectory({ ...props, people: [{ ...person, name: '' }] })
+  assert.match(legacy, />user-1</)
+})

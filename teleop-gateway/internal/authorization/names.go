@@ -11,7 +11,9 @@ import (
 // owns its name until expiry or atomic transfer to the user at binding.
 const pendingPerson = "kind='person' AND user_id IS NULL AND error_code<>'REGISTRATION_EXPIRED'"
 const usernameOwners = "SELECT user_id AS id,name FROM authz_users UNION ALL SELECT operation_id,name FROM authz_onboarding_operations WHERE " + pendingPerson
-const nameKey = "lower(btrim(name, E' \\t\\n\\r\\f\\013'))"
+
+// Match strings.TrimSpace for legacy values as well as new writes.
+const nameKey = `lower(btrim(name, E' \t\n\r\f\013\u0085\u00a0\u1680\u2000\u2001\u2002\u2003\u2004\u2005\u2006\u2007\u2008\u2009\u200a\u2028\u2029\u202f\u205f\u3000'))`
 
 var ErrUsernameTaken = fmt.Errorf("用户名已被使用，请更换用户名: %w", ErrConflict)
 
@@ -41,8 +43,8 @@ func migrateNames(ctx context.Context, tx *sql.Tx) error {
 	for _, ddl := range []string{
 		// Account changes are global and may occur without an organization membership.
 		`CREATE TABLE IF NOT EXISTS authz_username_events (
- event_id BIGSERIAL PRIMARY KEY, user_id UUID NOT NULL REFERENCES authz_users(user_id),
- previous_name TEXT NOT NULL, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
+            event_id BIGSERIAL PRIMARY KEY, user_id UUID NOT NULL REFERENCES authz_users(user_id),
+            previous_name TEXT NOT NULL, name TEXT NOT NULL, created_at TIMESTAMPTZ NOT NULL DEFAULT now())`,
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_org_name_key ON authz_organizations (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_user_name_key ON authz_users (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_pending_name_key ON authz_onboarding_operations (" + nameKey + ") WHERE " + pendingPerson,

@@ -128,7 +128,7 @@ const VehicleDataPanel: React.FC<Props> = ({ vehicleId, vehicleName, accessToken
               <p className="text-xs text-slate-200">{event.severity} · {event.fault_key} · {event.transition === 'recovered' ? '设备恢复' : event.transition === 'raised' ? '故障触发' : '严重度变化'}</p>
               <p className="mt-1 text-xs text-slate-400">{event.message} · {date(event.occurred_at_ms)}</p>
               <DebugSection title={event.fault_key}>{event.event_id}</DebugSection>
-              {ack ? <p className="mt-2 text-xs text-sky-200">{ack.operator_id} 已确认 · {date(ack.acknowledged_at_ms)}</p>
+              {ack ? <p className="mt-2 text-xs text-sky-200">{ack.operator_name || ack.operator_id} 已确认 · {date(ack.acknowledged_at_ms)}</p>
                 : <button className={`${button} mt-2`} disabled={!manage || busy} onClick={() => {
                   if (accessToken) void act(async (signal) => {
                     await acknowledgeDataEvent(vehicleId, event.event_id, accessToken, signal)

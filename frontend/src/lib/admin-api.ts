@@ -122,7 +122,7 @@ async function request(path: string, token: string, body?: unknown, signal?: Abo
   try {
     const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/${area}${path}`, {
       method,
-      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store', signal: controller.signal,
     })

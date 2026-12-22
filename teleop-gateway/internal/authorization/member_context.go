@@ -59,3 +59,26 @@ func (s *Store) MemberContext(ctx context.Context, userID string) (MemberContext
 	}
 	return result, rows.Err()
 }
+
+// MemberNames resolves only referenced active members of the authorized
+// organization. Historical or external actor IDs remain opaque.
+func (s *Store) MemberNames(ctx context.Context, orgID string, ids []string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT u.user_id,u.name FROM authz_users u
+        JOIN authz_organization_memberships m USING(user_id)
+        JOIN authz_organizations o USING(org_id)
+        WHERE m.org_id=$1 AND u.user_id::text=ANY($2::text[]) AND u.status='active'
+        AND m.status='active' AND o.status='active' AND u.name<>''`, orgID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
+}

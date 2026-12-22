@@ -16,8 +16,8 @@ const vehicleNamePattern = "POST /api/admin/organizations/{org_id}/vehicles/{veh
 const organizationNamePattern = "POST /api/admin/organizations/{org_id}/name"
 const usernamePath = "/api/auth/me/username"
 
-// ManagedAdminAPI is the manual-provisioning pilot, not a Casdoor credential
-// service. Every write requires the runtime drain guard, including expansions.
+// ManagedAdminAPI manages platform identities and organization resources.
+// Non-revoking writes can coexist with active RTC readers under BeforeAdditive.
 type ManagedAdminAPI struct {
 	Store             *authorization.Store
 	TrustedIssuer     string
@@ -29,9 +29,12 @@ type ManagedAdminAPI struct {
 
 func (api *ManagedAdminAPI) Register(mux *http.ServeMux, authenticate func(http.Handler) http.Handler) {
 	for _, pattern := range []string{
-		"GET /api/organizations/context", "POST " + usernamePath,
+		"GET /api/organizations/context",
+		"POST " + usernamePath,
 		"GET /api/admin/context",
-		"POST /api/admin/organizations", organizationNamePattern, vehicleNamePattern,
+		"POST /api/admin/organizations",
+		organizationNamePattern,
+		vehicleNamePattern,
 		"DELETE /api/admin/organizations/{org_id}",
 		"GET /api/admin/organizations/{org_id}/people",
 		"POST /api/admin/organizations/{org_id}/people",
@@ -316,7 +319,7 @@ func managedAdminError(w http.ResponseWriter, r *http.Request, err error) {
 	case errors.Is(err, authorization.ErrUsernameTaken):
 		writeDiagnosticError(w, r, "用户名已被使用，请更换用户名", "USERNAME_TAKEN", http.StatusConflict)
 	case errors.Is(err, authorization.ErrConflict):
-		writeDiagnosticError(w, r, "resource already exists or concurrent change; refresh before retrying", "MANAGED_CONFLICT", http.StatusConflict)
+		writeDiagnosticError(w, r, "资源已存在或刚被修改，请刷新后重试", "MANAGED_CONFLICT", http.StatusConflict)
 	default:
 		writeDiagnosticError(w, r, "managed authorization storage is unavailable", "MANAGED_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	}
