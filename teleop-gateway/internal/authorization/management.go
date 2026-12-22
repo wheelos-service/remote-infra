@@ -390,6 +390,7 @@ func (s *Store) CreateOrganization(ctx context.Context, actor, orgID, name strin
 	if actor, err = canonicalUUID(actor); err != nil {
 		return Organization{}, ErrInvalidRegistration
 	}
+	name = strings.TrimSpace(name)
 	if orgID == "" {
 		orgID = uuid.NewString()
 	} else if orgID, err = canonicalUUID(orgID); err != nil {
@@ -745,6 +746,8 @@ func mutationError(err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "40001") {
 		switch pg.ConstraintName {
+		case "authz_org_name_key":
+			return ErrOrganizationNameTaken
 		case "authz_user_name_key", "authz_pending_name_key", "authz_onboarding_username_reservation":
 			return ErrUsernameTaken
 		}
@@ -826,6 +829,7 @@ type BootstrapInput struct {
 // exact input is a no-op; it never restores privileges or rebinds an identity.
 func (s *Store) Bootstrap(ctx context.Context, in BootstrapInput) error {
 	var err error
+	in.OrganizationName = strings.TrimSpace(in.OrganizationName)
 	in.Name = strings.TrimSpace(in.Name)
 	in.OrganizationID, err = canonicalUUID(in.OrganizationID)
 	if err != nil {

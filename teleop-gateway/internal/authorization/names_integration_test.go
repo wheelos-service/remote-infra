@@ -46,3 +46,28 @@ func TestPostgresUniqueUsername(t *testing.T) {
 		t.Fatalf("migration conflict: %v", err)
 	}
 }
+
+func TestPostgresUniqueOrganizationName(t *testing.T) {
+	s, db := managementTestStore(t)
+	in := onboardingBootstrap(t, s)
+	ctx := context.Background()
+	org, err := s.CreateOrganization(ctx, in.UserID, "", "  North  ")
+	if err != nil || org.Name != "North" {
+		t.Fatalf("%+v %v", org, err)
+	}
+	if _, err := s.DisableOrganization(ctx, in.UserID, org.OrganizationID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.CreateOrganization(ctx, in.UserID, "", " north "); !errors.Is(err, ErrOrganizationNameTaken) {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("DROP INDEX authz_org_name_key"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO authz_organizations(org_id,name,status) VALUES($1,' NORTH ','active')", uuid.NewString()); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Migrate(ctx); err == nil || !strings.Contains(err.Error(), org.OrganizationID) {
+		t.Fatalf("migration conflict: %v", err)
+	}
+}

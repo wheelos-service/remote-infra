@@ -14,16 +14,31 @@ const nameKey = "lower(btrim(name, E' \\t\\n\\r\\f\\013'))"
 
 var ErrUsernameTaken = fmt.Errorf("用户名已被使用，请更换用户名: %w", ErrConflict)
 
-func migrateNames(ctx context.Context, tx *sql.Tx) error {
+var ErrOrganizationNameTaken = fmt.Errorf("组织名称已被使用，请更换名称: %w", ErrConflict)
+
+const organizationOwners = "SELECT org_id AS id,name FROM authz_organizations"
+
+func checkNameConflicts(ctx context.Context, tx *sql.Tx, owners, kind string) error {
 	var conflicts string
-	err := tx.QueryRowContext(ctx, "SELECT string_agg(id::text,', ' ORDER BY id) FROM ("+usernameOwners+") names WHERE "+nameKey+"<>'' GROUP BY "+nameKey+" HAVING count(*)>1 LIMIT 1").Scan(&conflicts)
+	err := tx.QueryRowContext(ctx, "SELECT string_agg(id::text,', ' ORDER BY id) FROM ("+owners+") names WHERE "+nameKey+"<>'' GROUP BY "+nameKey+" HAVING count(*)>1 LIMIT 1").Scan(&conflicts)
 	if err == nil {
-		return fmt.Errorf("resolve duplicate username before migration (user or operation IDs %s)", conflicts)
+		return fmt.Errorf("resolve duplicate %s before migration (record IDs %s)", kind, conflicts)
 	}
 	if err != sql.ErrNoRows {
 		return err
 	}
+	return nil
+}
+
+func migrateNames(ctx context.Context, tx *sql.Tx) error {
+	if err := checkNameConflicts(ctx, tx, usernameOwners, "username"); err != nil {
+		return err
+	}
+	if err := checkNameConflicts(ctx, tx, organizationOwners, "organization name"); err != nil {
+		return err
+	}
 	for _, ddl := range []string{
+		"CREATE UNIQUE INDEX IF NOT EXISTS authz_org_name_key ON authz_organizations (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_user_name_key ON authz_users (" + nameKey + ") WHERE " + nameKey + "<>''",
 		"CREATE UNIQUE INDEX IF NOT EXISTS authz_pending_name_key ON authz_onboarding_operations (" + nameKey + ") WHERE " + pendingPerson,
 	} {
