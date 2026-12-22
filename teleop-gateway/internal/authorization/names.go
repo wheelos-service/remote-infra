@@ -96,3 +96,19 @@ func (s *Store) RenameSelf(ctx context.Context, userID, name string) error {
 	}
 	return mutationError(tx.Commit())
 }
+
+func (s *Store) RenameOrganization(ctx context.Context, actor, orgID, name string) error {
+	name = strings.TrimSpace(name)
+	if !validText(name, 200) {
+		return ErrInvalidRegistration
+	}
+	tx, version, err := s.managementTx(ctx, actor, orgID)
+	if err != nil {
+		return mutationError(err)
+	}
+	defer tx.Rollback()
+	if _, err := tx.ExecContext(ctx, "UPDATE authz_organizations SET name=$2 WHERE org_id=$1 AND status='active'", orgID, name); err != nil {
+		return mutationError(err)
+	}
+	return commitManagement(ctx, tx, version, actor, orgID, "", "organization_renamed", Organization{OrganizationID: orgID, Name: name})
+}

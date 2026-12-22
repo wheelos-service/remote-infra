@@ -1379,3 +1379,28 @@ func TestManagedRuntimePostgresRenameSelf(t *testing.T) {
 		t.Fatalf("%s %v", previous, err)
 	}
 }
+
+func TestManagedRuntimePostgresRenameOrganization(t *testing.T) {
+	f := newManagedFixture(t)
+	path := "/api/admin/organizations/" + f.orgID + "/name"
+	f.request(t, "POST", path, "viewer", "", `{"name":"North"}`, 403)
+	f.request(t, "POST", path, "admin", "", `{"name":"North","org_id":"override"}`, 400)
+	f.request(t, "POST", path, "other-admin", "", `{"name":" North "}`, 200)
+	w := f.request(t, "POST", path, "admin", "", `{"name":" OTHER "}`, 409)
+	if !strings.Contains(w.Body.String(), "组织名称") {
+		t.Fatal(w.Body)
+	}
+	if _, err := f.store.AssignManagedRole(context.Background(), authorization.Assignment{ActorUserID: f.adminID, UserID: f.viewerID, OrganizationID: f.orgID, Role: authorization.RoleOrgAdmin, Scope: authorization.ScopeAll}); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", path, "viewer", "", `{"name":"南区"}`, 200)
+	f.request(t, "POST", "/api/admin/organizations/"+f.otherOrgID+"/name", "viewer", "", `{"name":"East"}`, 403)
+	w = f.request(t, "GET", "/api/organizations/context", "operator", "", "", 200)
+	if !strings.Contains(w.Body.String(), "南区") {
+		t.Fatal(w.Body)
+	}
+	var count int
+	if err := f.db.QueryRow("SELECT count(*) FROM authz_audit_events WHERE event_type='organization_renamed' AND org_id=$1", f.orgID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("%d %v", count, err)
+	}
+}

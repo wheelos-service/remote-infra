@@ -12,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization,
+  addExistingMember, removeVehicle, removeMember, revokeAssignment, createOrganization, renameOrganization,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -646,7 +646,8 @@ export function OnboardingManager({ orgId, token, platformAdmin, vehicles, disab
   </div>
 }
 
-export function OrganizationActions({ context, disabled, token, onChange }: {
+export function OrganizationActions({ context, organization, disabled, token, onChange }: {
+  organization?: AdminContext['organizations'][number]
   context: AdminContext
   disabled: boolean
   token: string
@@ -655,6 +656,11 @@ export function OrganizationActions({ context, disabled, token, onChange }: {
   return <div className="flex flex-wrap gap-2">
     {context.platform_admin && <ManagementDialog label="创建组织" initialName="" disabled={disabled}
       onSave={name => onChange(async () => (await createOrganization(token, name)).org_id)} />}
+    {organization && <ManagementDialog label="修改组织名称" initialName={organization.name} disabled={disabled}
+      onSave={name => onChange(async () => {
+        await renameOrganization(organization.org_id, token, name)
+        return organization.org_id
+      })} />}
   </div>
 }
 
@@ -784,7 +790,7 @@ export default function Admin() {
       }}>
         {context.organizations.map(org => <option key={org.org_id} value={org.org_id}>{org.name}</option>)}
       </select></label>
-      <OrganizationActions context={context} token={token} disabled={loading || saving || auth.controlBusy} onChange={changeOrganization} />
+      <OrganizationActions key={orgId} organization={organization} context={context} token={token} disabled={loading || saving || auth.controlBusy} onChange={changeOrganization} />
       <span className="text-sm text-sky-200">{context.platform_admin ? '平台管理员' : '组织管理员'}</span>
       </div>
       {!context.organizations.length && <p>当前账号没有可管理的组织。</p>}

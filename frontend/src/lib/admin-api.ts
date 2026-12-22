@@ -260,3 +260,7 @@ export async function createOrganization(token: string, name: string) {
   return parse(z.object({ org_id: z.string().uuid(), name: z.string() }),
     await request('/organizations', token, { name: name.trim() }))
 }
+
+export async function renameOrganization(orgId: string, token: string, name: string) {
+  await request(`${orgPath(orgId)}/name`, token, { name: name.trim() })
+}

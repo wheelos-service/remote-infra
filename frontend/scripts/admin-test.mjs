@@ -1052,3 +1052,10 @@ test('platform admins can create their first organization and select its generat
   }
   try { assert.equal(await dialog.props.onSave(' 南区 '), org_id) } finally { globalThis.fetch = original }
 })
+
+test('organization managers can rename their current organization without creating one', () => {
+  const actions = organizationActions(false, { org_id: 'org', name: '北区' })
+  assert.match(renderTree(actions), /修改组织名称/)
+  assert.doesNotMatch(renderTree(actions), /创建组织/)
+  assert.equal(elements(actions, module.exports.ManagementDialog)[0].props.initialName, '北区')
+})
