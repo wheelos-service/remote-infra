@@ -992,3 +992,26 @@ test('self rename sends only the trimmed name and reports conflicts without doub
     assert.match(renderTree(dialog.render()), /用户名已被使用/)
   } finally { globalThis.fetch = original }
 })
+
+async function checkDelete(operation, path) {
+  const original = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push([url, options.method, options.body])
+    return Response.json({ status: 'ok' })
+  }
+  try {
+    await operation()
+    assert.deepEqual(requests, [[`https://admin.test.invalid/api/admin/organizations/org${path}`, 'DELETE', undefined]])
+  } finally { globalThis.fetch = original }
+}
+
+test('removing a vehicle requires confirmation and targets only its ID', async () => {
+  const props = { ...baseProps, tab: 'vehicles', query: '', actions: {
+    removeVehicle: id => api.removeVehicle('org', 'test', id),
+  } }
+  const tree = AdminDirectory(props)
+  const dialog = elements(tree, module.exports.ManagementDialog)[0]
+  assert.match(renderDirectory(props), /确认移除车辆/)
+  await checkDelete(() => elements(componentTree(dialog.type, dialog.props).render(), 'form')[0].props.onSubmit({ preventDefault() {} }), '/vehicles/car-1')
+})

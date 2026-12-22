@@ -3,6 +3,7 @@ import { OperationsShell } from '../features/layout/OperationsLayout'
 import { DebugSection } from '../features/layout/DebugView'
 import { Link, useNavigate } from 'react-router'
 import { Car, Users, ShieldCheck, Plus, Search, RefreshCw, ArrowLeft, Copy } from 'lucide-react'
+import { ManagementDialog } from '../components/ManagementDialog'
 import { AccountMenu } from '../components/AccountMenu'
 import { useAuth } from '../app/AuthProvider'
 import {
@@ -11,7 +12,7 @@ import {
   createOnboarding, fetchOnboardingOperations, retryOnboarding,
   onboardingInputSchema, onboardingNeedsPolling, onboardingStatusLabel, registrationLinkAvailable,
   type OnboardingInput, type OnboardingOperation, type InstallationTicket,
-  addExistingMember,
+  addExistingMember, removeVehicle,
   lookupDeviceEnrollment, approveDeviceEnrollment, denyDeviceEnrollment, enrollmentUserCodeSchema, deviceEnrollmentApprovalSchema,
   type DeviceEnrollment,
   fetchRegistrationLink, type RegistrationLink,
@@ -52,8 +53,12 @@ export function AdminTabs({ value, onChange, peopleCount, vehicleCount }: {
   </div>
 }
 
-export function AdminDirectory({ tab, people, vehicles, query, onEdit }: {
+export function AdminDirectory({ tab, people, vehicles, query, onEdit, actions }: {
   tab: AdminTab; people: ManagedPerson[]; vehicles: ManagedVehicle[]; query: string; onEdit: (userId: string) => void
+  actions?: {
+    disabled: boolean
+    removeVehicle: (id: string) => Promise<void>
+  }
 }) {
   const search = query.trim().toLocaleLowerCase()
   const filteredVehicles = vehicles.filter(item => `${item.name} ${item.vehicle_id}`.toLocaleLowerCase().includes(search))
@@ -70,13 +75,17 @@ export function AdminDirectory({ tab, people, vehicles, query, onEdit }: {
         <th scope="col" className="px-5 py-3">{tab === 'vehicles' ? '车辆 / 唯一编号' : '人员'}</th>
         <th scope="col" className="px-5 py-3">登记状态</th>
         {tab !== 'vehicles' && <><th scope="col" className="px-5 py-3">角色</th><th scope="col" className="px-5 py-3">操作车辆范围</th></>}
-        <th scope="col" className="px-5 py-3">{tab === 'vehicles' ? '身份信息' : '操作'}</th>
+        <th scope="col" className="px-5 py-3">{tab === 'vehicles' ? '身份与操作' : '操作'}</th>
       </tr></thead>
       <tbody className="divide-y divide-slate-800">
         {tab === 'vehicles' ? filteredVehicles.map(vehicle => <tr key={vehicle.vehicle_id} className="hover:bg-slate-900/60">
           <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{vehicle.name}</p><p className="mt-1 break-all font-mono text-xs text-slate-400">{vehicle.vehicle_id}</p></th>
           <td className="px-5 py-4"><DirectoryStatus value={vehicle.status} /></td>
-          <td className="px-5 py-4"><details className="text-xs text-slate-400"><summary className="cursor-pointer">查看绑定</summary><p className="mt-2 max-w-xs break-all">subject: {vehicle.subject}</p></details></td>
+          <td className="px-5 py-4"><details className="text-xs text-slate-400"><summary className="cursor-pointer">查看绑定</summary><p className="mt-2 max-w-xs break-all">subject: {vehicle.subject}</p></details>
+            {actions && <ManagementDialog label="移除车辆" disabled={actions.disabled}
+              description={`确认移除「${vehicle.name || vehicle.vehicle_id}」并撤销车辆凭据和指定车辆权限？重新接入需要重新注册。车辆 ID 为 ${vehicle.vehicle_id}。`}
+              onSave={() => actions.removeVehicle(vehicle.vehicle_id)} />}
+          </td>
         </tr>) : filteredPeople.map(person => <tr key={person.user_id} className="hover:bg-slate-900/60">
           <th scope="row" className="px-5 py-4 font-normal"><p className="font-medium text-slate-100">{person.name}</p><details className="mt-1 text-xs text-slate-400"><summary className="cursor-pointer">身份详情</summary><p className="mt-2 max-w-xs break-all">ID: {person.user_id}<br />subject: {person.subject}</p></details></th>
           <td className="px-5 py-4"><DirectoryStatus value={person.status} /></td>
@@ -689,6 +698,23 @@ export default function Admin() {
     } finally { setSaving(false) }
   }
   const token = auth.accessToken
+  const saveAction = async (operation: () => Promise<void>) => {
+    setSaving(true)
+    setError('')
+    setNotice('')
+    try {
+      await operation()
+      setEditingUserId('')
+      setReady(false)
+      setRevision(value => value + 1)
+      setEnrollmentRevision(value => value + 1)
+      setNotice('已保存，正在刷新列表。')
+    } finally { setSaving(false) }
+  }
+  const actions = token ? {
+    disabled: saving || loading || auth.controlBusy,
+    removeVehicle: (id: string) => saveAction(() => removeVehicle(orgId, token, id)),
+  } : undefined
   const changeTab = (next: AdminTab) => { setTab(next); setQuery('') }
   return <OperationsShell activeSection="admin" busy={auth.controlBusy || saving} adminHref="#/admin"
     onChangeSection={page => navigate('/?page=' + page)} topBar={<>
@@ -758,13 +784,13 @@ export default function Admin() {
           <label className="relative block max-w-sm"><Search size={16} aria-hidden="true" className="pointer-events-none absolute left-3 top-3 text-slate-500" />
             <input type="search" aria-label={tab === 'vehicles' ? '搜索车辆名称或编号' : '搜索人员名称或角色'} placeholder={tab === 'vehicles' ? '搜索车辆名称或编号…' : '搜索人员名称或角色…'} className={`${fieldClass} pl-9`} value={query} onChange={event => setQuery(event.target.value)} />
           </label>
-          {!context.onboarding_enabled && tab !== 'permissions' && <AdminDirectory tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
+          {!context.onboarding_enabled && tab !== 'permissions' && <AdminDirectory actions={actions} tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
           </>}
           {context.onboarding_enabled && <OnboardingManager key={orgId} orgId={orgId} token={token} tab={tab}
             enrollmentRevision={enrollmentRevision}
             platformAdmin={context.platform_admin} vehicles={vehicles} disabled={loading || saving || !ready}
             onDirectoryChange={() => setRevision(value => value + 1)}>
-            {ready && tab !== 'permissions' && <AdminDirectory tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
+            {ready && tab !== 'permissions' && <AdminDirectory actions={actions} tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => { setEditingUserId(userId); changeTab('permissions') }} />}
           </OnboardingManager>}
           {ready && (tab === 'permissions' || !context.onboarding_enabled) && <div className="pane p-5">
         <AdminForms key={orgId + ':' + revision + ':' + editingUserId + ':' + tab} platformAdmin={context.platform_admin} people={people} vehicles={vehicles}
@@ -774,7 +800,7 @@ export default function Admin() {
           onVehicle={input => void mutate(() => createAdminVehicle(orgId, token, input))}
           onAssignment={input => void mutate(() => saveAdminAssignment(orgId, token, input))} />
           </div>}
-          {ready && tab === 'permissions' && <AdminDirectory tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => setEditingUserId(userId)} />}
+          {ready && tab === 'permissions' && <AdminDirectory actions={actions} tab={tab} people={people} vehicles={vehicles} query={query} onEdit={userId => setEditingUserId(userId)} />}
           {tab === 'permissions' && <details className="rounded-xl border border-slate-800 p-5 text-sm text-slate-400">
             <summary className="cursor-pointer">角色说明与授权规则</summary>
             <dl className="mt-4 grid gap-4 sm:grid-cols-3">

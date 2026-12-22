@@ -94,3 +94,53 @@ func TestPostgresDeviceEnrollmentAtomicApprovalAndIdentityRecovery(t *testing.T)
 		t.Fatal("recovery reactivated a disabled identity")
 	}
 }
+
+func TestPostgresRemoveVehicleReleasesKeyAndNumber(t *testing.T) {
+	s, _ := managementTestStore(t)
+	in := onboardingBootstrap(t, s)
+	ctx := context.Background()
+	key, _, _ := ed25519.GenerateKey(rand.Reader)
+	cipher := bytes.Repeat([]byte{1}, 71)
+	enroll := func(code string) (DeviceEnrollment, OnboardingOperation) {
+		e, err := s.CreateDeviceEnrollment(ctx, DeviceEnrollment{ID: uuid.NewString(), PublicKey: key, UserCode: code, Name: "Fleet", Serial: "SN", Platform: "test", DeviceCodeHash: make([]byte, 32), DeviceCodeCiphertext: cipher})
+		if err != nil || e.Recovery {
+			t.Fatalf("fresh registration %v %v", e.Recovery, err)
+		}
+		e, err = s.CreateApprovedDeviceEnrollment(ctx, in.UserID, in.OrganizationID, e.ID, OnboardingRequest{Kind: "vehicle", Name: "Fleet", VehicleNumber: "101", IdempotencyKey: e.ID}, cipher)
+		if err != nil {
+			t.Fatal(err)
+		}
+		op, err := s.GetOnboarding(ctx, in.UserID, in.OrganizationID, e.OperationID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = s.StartOnboarding(ctx, op.ID); err != nil {
+			t.Fatal(err)
+		}
+		if err = s.BindOnboarding(ctx, op, in.Issuer, "admin/"+op.ProviderName); err != nil {
+			t.Fatal(err)
+		}
+		return e, op
+	}
+	e, op := enroll("ABC23456")
+	ticket := sha256.Sum256([]byte("test"))
+	if err := s.IssueDeviceEnrollmentTicket(ctx, e, ticket[:], cipher, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.RemoveVehicle(ctx, in.UserID, in.OrganizationID, op.VehicleID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.RedeemDeviceEnrollment(ctx, e, ticket[:]); !errors.Is(err, ErrInstallationTicket) {
+		t.Fatal(err)
+	}
+	if _, err := s.PrepareInstallationRotation(ctx, in.UserID, in.OrganizationID, op.ID, cipher); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	if _, err := s.RetryOnboarding(ctx, in.UserID, in.OrganizationID, op.ID); !errors.Is(err, ErrConflict) {
+		t.Fatal(err)
+	}
+	_, next := enroll("ABC23457")
+	if next.VehicleID == op.VehicleID {
+		t.Fatal("reused revoked vehicle identity")
+	}
+}

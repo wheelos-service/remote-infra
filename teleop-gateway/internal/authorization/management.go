@@ -660,7 +660,8 @@ func (s *Store) RemoveVehicle(ctx context.Context, actor, orgID, vehicleID strin
 		WHERE operation_id IN (SELECT operation_id FROM authz_onboarding_operations WHERE org_id=$1 AND vehicle_id=$2)`, orgID, vehicleID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE authz_onboarding_operations SET request=request-'vehicle_number',updated_at=now()
+	if _, err := tx.ExecContext(ctx, `UPDATE authz_onboarding_operations SET request=request-'vehicle_number',updated_at=now(),
+        status='failed',error_code='VEHICLE_REMOVED',credential_ciphertext=NULL
 		WHERE org_id=$1 AND vehicle_id=$2 AND kind='vehicle'`, orgID, vehicleID); err != nil {
 		return err
 	}

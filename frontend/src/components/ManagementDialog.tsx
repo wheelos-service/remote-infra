@@ -4,7 +4,7 @@ import { adminErrorMessage } from '../lib/admin-api'
 export function ManagementDialog({ label, description, initialName, disabled, onSave }: {
   label: string
   description?: string
-  initialName: string
+  initialName?: string
   disabled?: boolean
   onSave: (name: string) => Promise<void>
 }) {
@@ -12,13 +12,14 @@ export function ManagementDialog({ label, description, initialName, disabled, on
   const submitting = useRef(false)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState('')
-  const [value, setValue] = useState(initialName)
+  const [value, setValue] = useState(initialName ?? '')
+  const destructive = initialName === undefined
   const name = value.trim()
-  const valid = name && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && new TextEncoder().encode(name).length <= 200
+  const valid = destructive || name && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && new TextEncoder().encode(name).length <= 200
   return <>
     <button type="button" className="action" disabled={disabled} onClick={() => {
       setError('')
-      setValue(initialName)
+      setValue(initialName ?? '')
       dialog.current?.showModal()
     }}>{label}</button>
     <dialog ref={dialog} aria-label={label} className="m-auto w-[min(90vw,26rem)] rounded-xl border border-slate-700 bg-slate-900 p-6 text-left text-slate-100 backdrop:bg-black/60"
@@ -41,15 +42,15 @@ export function ManagementDialog({ label, description, initialName, disabled, on
       }}>
         <h2 className="text-lg font-semibold">{label}</h2>
         {description && <p className="break-words text-sm text-slate-300">{description}</p>}
-        <label className="block">新名称
+        {!destructive && <label className="block">新名称
           <input className="mt-2 w-full rounded border border-slate-600 bg-slate-950 p-2" required autoComplete="off"
             value={value} disabled={busy} onChange={event => setValue(event.target.value)} />
-        </label>
+        </label>}
         {value && !valid && <p role="alert">名称不能为空、包含控制字符或超过 200 字节。</p>}
         {error && <p role="alert" className="text-red-300">{error}</p>}
         <div className="flex justify-end gap-2">
           <button type="button" className="action" disabled={busy} onClick={() => dialog.current?.close()}>取消</button>
-          <button type="submit" className="action primary" disabled={disabled || busy || !valid}>{busy ? '提交中…' : '保存'}</button>
+          <button type="submit" className={destructive ? 'action text-red-300' : 'action primary'} disabled={disabled || busy || !valid}>{busy ? '提交中…' : destructive ? '确认' + label : '保存'}</button>
         </div>
       </form>
     </dialog>

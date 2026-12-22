@@ -255,7 +255,7 @@ func (s *Store) ListOnboarding(ctx context.Context, actor, org string) ([]Onboar
 	if !allowed {
 		return nil, ErrNotOrganizationAdmin
 	}
-	rows, err := s.db.QueryContext(ctx, onboardingSelect+` WHERE org_id=$1 ORDER BY created_at DESC LIMIT 100`, org)
+	rows, err := s.db.QueryContext(ctx, onboardingSelect+` WHERE org_id=$1 AND error_code<>'VEHICLE_REMOVED' ORDER BY created_at DESC LIMIT 100`, org)
 	if err != nil {
 		return nil, err
 	}
@@ -364,7 +364,7 @@ func (s *Store) RetryOnboarding(ctx context.Context, actor, org, id string) (Onb
 	if op.ActorUserID != actor || op.Status != "failed" {
 		return op, ErrConflict
 	}
-	if op.ErrorCode == "REGISTRATION_EXPIRED" {
+	if op.ErrorCode == "REGISTRATION_EXPIRED" || op.ErrorCode == "VEHICLE_REMOVED" {
 		return op, ErrConflict
 	}
 	if err := onboardingRoleAllowed(ctx, tx, actor, op.Request); err != nil {
