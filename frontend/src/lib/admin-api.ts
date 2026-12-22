@@ -134,6 +134,8 @@ async function request(path: string, token: string, body?: unknown, signal?: Abo
       const code = detail.success ? detail.data.code : undefined
       const message = code === 'MANAGED_DRAIN_REQUIRED'
         ? '未保存：当前部署要求管理维护模式，且视频/驾驶会话与已签发令牌的 TTL 必须排空。请联系运维完成维护准备后手动重试；不会自动生效。'
+        : code === 'MANAGED_LAST_ADMIN' ? '必须保留至少一位组织管理员。'
+        : code === 'MANAGED_SELF_ASSIGNMENT' ? '不能移除自己或修改自己的权限。'
         : response.status === 401 ? '登录已失效，请退出后重新登录。'
           : response.status === 403 ? '当前账号没有此组织的管理权限。'
             : (detail.success ? detail.data.error : text.trim()) || `管理请求失败 (${response.status})`
@@ -248,4 +250,8 @@ export function removeVehicle(orgId: string, token: string, id: string) {
 
 export function removeMember(orgId: string, token: string, id: string) {
   return remove(`${orgPath(orgId)}/members/${encodeURIComponent(id)}`, token)
+}
+
+export function revokeAssignment(orgId: string, token: string, id: string) {
+  return remove(`${orgPath(orgId)}/assignments/${encodeURIComponent(id)}`, token)
 }

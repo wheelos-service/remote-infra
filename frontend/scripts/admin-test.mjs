@@ -1024,3 +1024,12 @@ test('only other members can be removed and usernames stay read-only', async () 
   assert.doesNotMatch(renderDirectory(props), /修改用户名/)
   await checkDelete(() => api.removeMember('org', 'test', person.user_id), '/members/user-1')
 })
+
+test('revocation is limited to other active members with a role', async () => {
+  const props = { ...baseProps, tab: 'permissions', query: '', actions: { selfId: 'other' } }
+  assert.match(renderDirectory(props), /确认撤销权限/)
+  for (const other of [{ ...person, role: '' }, { ...person, status: 'removed' }, { ...person, user_id: 'other' }]) {
+    assert.doesNotMatch(renderDirectory({ ...props, people: [other] }), /撤销权限/)
+  }
+  await checkDelete(() => api.revokeAssignment('org', 'test', person.user_id), '/assignments/user-1')
+})
