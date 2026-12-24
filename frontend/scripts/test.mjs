@@ -27,6 +27,7 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/control-timing.ts', out: 'control-timing' },
     { in: 'src/lib/teleop-diagnostics.ts', out: 'teleop-diagnostics' },
     { in: 'src/lib/control-input-adapter.ts', out: 'control-input-adapter' },
+    { in: 'src/lib/controller-verification.ts', out: 'controller-verification' },
     { in: 'src/lib/camera-view.ts', out: 'camera-view' },
     { in: 'src/lib/bench-camera.ts', out: 'bench-camera' },
     { in: 'src/lib/camera-feed.ts', out: 'camera-feed' },
@@ -4288,4 +4289,64 @@ test('trace caps compressed bytes and excludes inactive center cameras from disp
     assert.ok(batch.drops > 0)
     assert.equal(batch.events.length + batch.drops, 200)
   } finally { trace.dispose(); globalThis.fetch = originalFetch }
+})
+
+test('controller verification requires fresh separate presses, neutral sticks and continuous samples', async () => {
+  const { startVerification, sampleVerification } = await loadBundle('controller-verification')
+  let state = startVerification()
+  let now = 1000
+  function sample(pressed, x = 0) {
+    const pad = { axes: [x, 0, 0, 0], buttons: Array.from({ length: 17 }, (_, i) => ({ pressed: pressed.includes(i) })) }
+    state = sampleVerification(state, pad, v2GamepadMapping, now += 40)
+  }
+  sample([7])
+  sample([])
+  sample([7, 5])
+  sample([7])
+  sample([])
+  sample([12])
+  sample([])
+  sample([7], 0.16)
+  sample([7])
+  assert.deepEqual(state.buttons, [])
+  for (const index of [7, 7, 5, 0, 3, 6]) {
+    sample([])
+    sample([index])
+    sample([index])
+  }
+  assert.deepEqual(state.buttons, [7, 5, 0, 3, 6])
+  sample([], 0.15)
+  sample([], 0.03)
+  assert.equal(state.peak, 0.15)
+  now += 3000
+  sample([])
+  assert.equal(state.since, now)
+  sample([], 0.151)
+  assert.equal(state.since, 0)
+})
+
+test('verified buttons persist by controller signature, reject invalid bindings and restore defaults', context => {
+  const pad = { index: 0, id: 'custom', connected: true, mapping: 'standard', axes: [0, 0, 0, 0], buttons: Array(17).fill({ pressed: false }) }
+  const saved = new Map()
+  const storage = Object.getOwnPropertyDescriptor(globalThis, 'localStorage')
+  Object.defineProperty(globalThis, 'localStorage', { configurable: true, value: {
+    setItem: (k, v) => saved.set(k, v), getItem: k => saved.get(k), removeItem: k => saved.delete(k),
+  } })
+  context.after(() => {
+    if (storage) Object.defineProperty(globalThis, 'localStorage', storage)
+    else delete globalThis.localStorage
+  })
+  const save = values => controlInput.saveVerifiedButtons(pad, v2GamepadMapping, values)
+  const read = () => controlInput.gamepadLayout(pad, layouts).mapping
+  assert.equal(save([4, 5, 0, 3, 7]), true)
+  for (const invalid of [[4], [4, 5, 4, 3, 7], [4, 5, 12, 3, 7], [4, 5, 20, 3, 7], [4, 5, -1, 3, 7]]) {
+    assert.equal(save(invalid), false)
+  }
+  assert.deepEqual(read(), { ...v2GamepadMapping, requestControlButton: 4, emergencyButton: 0, resetButton: 3, gearCycleButton: 7 })
+  assert.equal(controlInput.gamepadLayout({ ...pad, id: 'other' }, layouts).mapping, v2GamepadMapping)
+  saved.set([...saved.keys()][0], 'v1:[4,4,0,3,7]')
+  assert.notEqual(read(), v2GamepadMapping)
+  assert.deepEqual(read(), v2GamepadMapping)
+  assert.equal(controlInput.restoreDefaultLayout(pad), true)
+  assert.equal(read(), v2GamepadMapping)
 })

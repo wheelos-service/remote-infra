@@ -1,3 +1,5 @@
+import { useState } from 'react'
+import { ControllerSetup } from './ControllerSetup'
 import VehicleDirectory from '../components/VehicleDirectory'
 import { useMockFleet } from '../app/MockFleetProvider'
 import { overviewVehicle, type OverviewVehicle } from '../lib/fleet-overview'
@@ -41,6 +43,8 @@ export function RemoteDrivingList({ rows, visibleRows, list, onListChange, onEnt
   rows: OverviewVehicle[]; visibleRows?: OverviewVehicle[]; list: MonitorListState; onListChange: Props['onListChange'];
   onEnter: Props['onEnter']; authenticated?: boolean; canObserve?: boolean; demoVideo?: boolean
 }) {
-  return <VehicleDirectory view="drive" rows={rows} visibleRows={visibleRows} list={list} onListChange={onListChange}
+  const [setup, setSetup] = useState(false)
+  if (setup) return <ControllerSetup onBack={() => setSetup(false)} />
+  return <VehicleDirectory view="drive" onSetup={() => setSetup(true)} rows={rows} visibleRows={visibleRows} list={list} onListChange={onListChange}
     onEnter={onEnter} authenticated={authenticated} canObserve={canObserve} demoVideo={demoVideo} />
 }
