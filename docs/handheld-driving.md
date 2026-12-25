@@ -2,13 +2,20 @@
 
 ## Take control
 
-1. Open the vehicle in **远程驾驶** and keep the driving tab focused. The first standard controller is selected automatically. If you replace the controller or edit its bindings, check **手柄检测与映射** and click **确认映射**.
+1. Open the vehicle in **远程驾驶** and keep the driving tab focused. The first standard controller is selected automatically. For a saved mapping or a replacement controller, check the button numbers under **手柄状态** and click **确认映射**.
 2. When the receiver is online and all required camera feeds are ready, tap and release **RT** to request control. With controls centered, press **RB** or click **请求接管（制动保持）** when available.
-3. Wait for **车端已接管 REMOTE**, center both sticks, and release the mapped buttons. The controller activates automatically. Start driving when the dashboard shows **手柄输入就绪**. On wheel101, the expected status after takeover is **车端仲裁：REMOTE** with **底盘模式：COMPLETE_AUTO_DRIVE**. The button numbers under **手柄检测与映射** show what the browser sees even while driving input is in standby.
+3. Wait for **车端已接管 REMOTE**, center both sticks, and release the mapped buttons. The controller activates automatically. Start driving when the dashboard shows **手柄输入就绪**. On wheel101, the expected status after takeover is **车端仲裁：REMOTE** with **底盘模式：COMPLETE_AUTO_DRIVE**. The button numbers under **手柄状态** show what the browser sees even while driving input is in standby.
 
-## Check the face buttons before requesting control
+## Optional controller setup and diagnostics
 
-With control released, press each button separately and read **最近按键**. If A reports 1, X reports 3 and RB reports 5, select **手柄布局 → A 急停 (1) / X 解除 (3)** and click **确认映射**. This layout keeps A as emergency stop, uses X for recovery and leaves Y (2) unassigned. RB stays on 5. The browser remembers the layout by controller ID, mapping and input counts. Controllers with identical identifiers may share a preference. Verify the numbers and confirm the saved layout on reconnect.
+Open **远程驾驶 → 手柄设置与验证** from the vehicle list before opening the workbench. The page reads inputs locally and sends no driving commands. You can skip it or leave without saving.
+
+1. Connect the controller, press and release a button to wake it, then select the device. Check the live steering and longitudinal axes and pressed button numbers. The center band is ±0.15.
+2. With sticks centered, press and release **RT** (request/release), **RB** (takeover), **A** (emergency stop), **X** (reset), then **LT** (gear cycle). Use one button at a time. The browser records the reported button numbers and cannot check the printed labels. Choose **重新检测** to correct a mistake.
+3. Release all buttons and leave both sticks centered for three seconds. Check peak deviation and the five numbers before choosing **保存配置**. This check does not change the dead zone or compensate for drift. Axes and D-pad bindings remain at their configured defaults.
+4. Return to the vehicle list. The workbench loads the saved buttons for this browser and controller signature (ID, mapping, axis and button counts). Identical devices may share a configuration. Check **急停** before confirming. **恢复默认配置** on the setup page clears the saved preference.
+
+**Emergency stop uses A after guided setup. The factory layout uses B.** Space and the dashboard emergency button remain available during control.
 
 If a shortcut fails, **最近按键** keeps the last observed button and the reason it was blocked. A request still needs vehicle confirmation.
 

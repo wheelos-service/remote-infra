@@ -82,7 +82,7 @@ uses the existing reason field so older strict feedback parsers keep working.
 An acknowledgement alone never clears the browser emergency latch.
 
 The numbers below use the default layout. For controllers reporting A=1
-and X=3, [select the A/X layout](handheld-driving.md#check-the-face-buttons-before-requesting-control)
+and X=3, [verify and save the A/X buttons](handheld-driving.md#optional-controller-setup-and-diagnostics)
 before acquiring control. A (1) stops and X (3) requests recovery.
 
 1. Acquire the session with RT (7). Confirm the mapping and keep the dashboard
