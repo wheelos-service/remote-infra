@@ -883,6 +883,45 @@ test('confirmed reverse switches only the center feed, retaining streams through
   expect(await front.locator('video').evaluate((video, saved) => video === saved, original)).toBe(true)
 })
 
+test('front corridors stay on the matching live camera through reverse and expire independently', async ({ page }) => {
+  const { frame, publish } = await openDrivingCameras(page, true)
+  await frame('rear-center', 'b30000303900000025804f21')
+  await page.locator('video[data-attached]').evaluateAll(videos => {
+    for (const video of videos) {
+      Object.defineProperties(video, { videoWidth: { value: 640 }, videoHeight: { value: 480 } })
+    }
+  })
+  const send = (camera: string) => page.evaluate(camera_track => {
+    const routing = {
+      schema_version: 1, vehicle_id: 'test-one', stream_id: 'test-stream', sequence: 1, ttl_ms: 300, camera_track,
+    }
+    const mesh = JSON.stringify({
+      ...routing, type: 'vehicle.corridor', valid: true, image_width: 640, image_height: 480,
+      calibration_id: 'fixture', frame_time_us: 1000, steering_time_us: 1000, attitude_time_us: 1000,
+      max_distance_mm: 8000, vertices: [[0, 0, 0], [4096, 0, 1000], [2048, 4096, 2000]], triangles: [[0, 0, 1, 2]],
+    })
+    const parts = Math.ceil(mesh.length / 300)
+    for (let part = 0; part < parts; part++) {
+      window.dispatchEvent(new CustomEvent('test-corridor', { detail: {
+        ...routing, type: 'vehicle.corridor.fragment', part, parts, data: mesh.slice(part * 300, (part + 1) * 300),
+      } }))
+    }
+  }, camera)
+  const corridor = page.locator('svg[aria-label="车辆转向预测轨迹（非规划路径）"]')
+  await send('camera-center')
+  await expect(page.locator('[data-camera="center"]').locator(corridor)).toBeVisible()
+  await page.clock.runFor(100)
+  await publish(1, { gear_location: 'GEAR_REVERSE', speed_mps: 0 })
+  await expect(page.locator('[data-camera="rear-center"]')).toHaveCSS('opacity', '1')
+  await send('camera-rear-center')
+  await expect(corridor).toHaveCount(0)
+  await send('camera-left')
+  await expect(page.locator('[data-camera="left"]').locator(corridor)).toBeVisible()
+  await page.clock.runFor(350)
+  await expect(corridor).toHaveCount(0)
+  await expect(page.locator('[data-camera="left"]')).toContainText('正在出帧')
+})
+
 test('reverse requires a verified rear frame in addition to all three front streams', async ({ page }) => {
   const { frame, publish } = await openDrivingCameras(page, true)
   await page.keyboard.press('Escape')
