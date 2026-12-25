@@ -1,3 +1,4 @@
+import { useGamepadLayouts } from '../hooks/use-gamepad-layouts'
 import { DebugSection } from '../features/layout/DebugView'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { DataPacket_Kind, Room, RoomEvent } from 'livekit-client'
@@ -13,7 +14,7 @@ import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 import {
   ControlInput, GamepadInput, bindGamepadInput, bindKeyboardInput,
   toV2ControlCommand, type GamepadLayouts, type GamepadView, type GamepadMapping,
-  parseGamepadLayouts, gamepadLayout, rememberGamepadLayout,
+  gamepadLayout,
 } from '../lib/control-input-adapter'
 
 const stateLabels: Record<ControllerState, string> = {
@@ -44,20 +45,7 @@ type DrivingControlProps = {
 }
 
 export function DrivingControlPanel(props: DrivingControlProps) {
-  const [layouts, setLayouts] = useState<GamepadLayouts>()
-  const [failed, setFailed] = useState(false)
-  useEffect(() => {
-    const abort = new AbortController()
-    fetch('gamepad-layouts.json', { cache: 'no-store', signal: abort.signal })
-      .then(response => {
-        if (!response.ok) throw new Error('Gamepad configuration unavailable')
-        return response.json()
-      })
-      .then(parseGamepadLayouts)
-      .then(setLayouts)
-      .catch(() => { if (!abort.signal.aborted) setFailed(true) })
-    return () => abort.abort()
-  }, [])
+  const { layouts, failed } = useGamepadLayouts()
   if (failed) return <p role="alert">无法加载手柄布局，请检查 gamepad-layouts.json 后刷新页面</p>
   if (!layouts) return <p role="status">正在加载手柄布局</p>
   return <ConfiguredControlPanel {...props} layouts={layouts} />
@@ -519,49 +507,8 @@ function ConfiguredControlPanel({ vehicleId, vehicleName, bearer, videoReady, ve
               : '所需画面未就绪：禁止申请或恢复输出'}</p>
         </div>
         <div>
-          {pad?.pad && <label className="flex items-center gap-2">手柄布局
-            <select disabled={busy} className="rounded border border-slate-700 bg-slate-950 p-2"
-              value={layouts.find(layout => Object.entries(layout.mapping).every(([key, value]) =>
-                mapping[key as keyof GamepadMapping] === value))?.id ?? ''}
-              onChange={event => {
-                const layout = layouts.find(item => item.id === event.target.value)
-                if (!layout || !pad.pad || busy) return
-                setMapping({ ...layout.mapping })
-                gamepad.current?.setMapping(layout.mapping)
-                if (!rememberGamepadLayout(pad.pad, layout.id)) setMessage('浏览器无法保存布局，仅本次生效')
-                event.currentTarget.blur()
-              }}>
-              {layouts.map(layout => <option key={layout.id} value={layout.id}>{layout.label}</option>)}
-              <option value="" disabled>自定义</option>
-            </select>
-          </label>}
-          <details>
-            <summary>手柄检测与映射</summary>
-            <div className="mt-2 grid gap-2 sm:grid-cols-2">
-              {([
-                ['axisX', '转向轴'], ['axisY', '前后轴'],
-                ['emergencyButton', '急停按钮'], ['upButton', '加速按钮'], ['downButton', '行车制动按钮'],
-                ['resetButton', '解除紧急状态按钮'], ['takeoverButton', '制动接管按钮'],
-                ['gearCycleButton', '循环换挡按钮'], ['requestControlButton', '申请 / 释放控制权按钮'],
-                ['leftButton', '左转按钮'], ['rightButton', '右转按钮'],
-              ] as const).map(([key, label]) => <label key={key} className="flex items-center justify-between gap-2">
-                {label}<input type="number" aria-label={`手柄${label}编号`} value={mapping[key]} min={key === 'emergencyButton' ? 0 : -1}
-                  className="w-20 rounded border border-slate-700 bg-slate-950 p-2"
-                  onChange={event => {
-                    const value = { ...mapping, [key]: event.currentTarget.valueAsNumber }
-                    setMapping(value)
-                    gamepad.current?.setMapping(value)
-                  }} />
-              </label>)}
-              {(['invertX', 'invertY'] as const).map((key, index) => <label key={key}>
-                <input type="checkbox" checked={mapping[key]} onChange={event => {
-                  const value = { ...mapping, [key]: event.currentTarget.checked }
-                  setMapping(value)
-                  gamepad.current?.setMapping(value)
-                }} /> {index === 0 ? '反转转向轴' : '反转前后轴'}
-              </label>)}
-            </div>
-          </details>
+          <p>手柄状态</p>
+          {pad?.pad && <p>申请 / 释放 {mapping.requestControlButton} · 接管 {mapping.takeoverButton} · 急停 {mapping.emergencyButton} · 解除 {mapping.resetButton} · 换挡 {mapping.gearCycleButton}</p>}
           <div className="mt-3 flex flex-wrap items-center gap-2">
             <select aria-label="控制手柄" className="rounded border border-slate-700 bg-slate-950 p-2"
               value={pad?.selectedIndex ?? ''} onChange={(event) => {
@@ -574,7 +521,7 @@ function ConfiguredControlPanel({ vehicleId, vehicleName, bearer, videoReady, ve
             <button type="button" className="action" disabled={!pad?.pad || Boolean(pad.validation)}
               onClick={() => gamepad.current?.confirmMapping(!pad?.confirmed)}>{pad?.confirmed ? '撤销映射确认' : '确认映射'}</button>
           </div>
-          {pad?.pad && <p className="mt-2">最近按键：{pad.lastPress || '等待按键'}（急停 {mapping.emergencyButton}，解除 {mapping.resetButton}，接管 {mapping.takeoverButton}）</p>}
+          {pad?.pad && <p className="mt-2">最近按键：{pad.lastPress || '等待按键'}</p>}
           <p className="mt-2">{inputState.message} · {pad?.validation || pad?.message}</p>
         </div>
       </div>

@@ -94,7 +94,7 @@ consistent with the numbers. Button and axis indices are zero-based. Use
 require distinct enabled buttons.
 
 Release control before changing layouts. Reload the driving page and
-[verify the physical buttons](handheld-driving.md#check-the-face-buttons-before-requesting-control).
+[verify the physical buttons](handheld-driving.md#optional-controller-setup-and-diagnostics).
 The panel reads the file when it opens. Invalid JSON or conflicting bindings
 prevent the panel from opening. Out-of-range indices prevent confirmation
 for the affected device.

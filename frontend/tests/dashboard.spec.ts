@@ -221,7 +221,7 @@ async function openOperatorWorkbench(page: Page) {
   await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
   await page.getByRole('button', { name: '进入 测试车辆 工作台' }).click()
   await expect(page.getByText(/监看租约请求失败/)).toBeVisible()
-  await expect(page.getByText('手柄检测与映射')).toBeVisible()
+  await expect(page.getByText('手柄状态', { exact: true })).toBeVisible()
   return viewing
 }
 
@@ -257,7 +257,8 @@ test('control availability and stop bar remain visible in fullscreen @a11y', asy
   await expect(stop).toBeDisabled()
   await expect(page.getByRole('button', { name: '申请控制权' })).toBeDisabled()
   await expect(page.locator('main')).not.toContainText(/反馈序号|导出近期遥操作诊断/)
-  await page.getByText('手柄检测与映射').click()
+  await expect(page.getByText('手柄检测与映射')).toHaveCount(0)
+  await expect(page.getByLabel('手柄布局')).toHaveCount(0)
   await checkAccessibility(page)
   const debug = page.getByRole('button', { name: '调试视图', exact: true })
   await debug.click()
@@ -266,7 +267,7 @@ test('control availability and stop bar remain visible in fullscreen @a11y', asy
   const exposed = await page.locator('body').ariaSnapshot()
   expect(exposed).toContain('急停（Space）')
   expect(exposed).toContain('停止并停用手柄')
-  expect(exposed).not.toContain('手柄检测与映射')
+  expect(exposed).not.toContain('手柄状态')
   await checkAccessibility(page)
   for (const [width, height, minMirrorHeight = 50] of [
     [1440, 900], [900, 500], [844, 390], [568, 320], [480, 320],
@@ -815,7 +816,7 @@ async function openDrivingCameras(page: Page, four = false) {
   await page.route('**/api/vehicles/test-one/control/bench-clock', route =>
     route.fulfill({ json: { epoch: 12345, elapsed_ms: 10000 + 2000 * sync++, receiver_ttl_ms: 5000 } }))
   const { publish } = await openViewingRoom(page, 'operator')
-  await expect(page.getByText('手柄检测与映射')).toBeAttached()
+  await expect(page.getByText('手柄状态', { exact: true })).toBeAttached()
   const overlay = page.locator('[data-camera="center"] .feed-latency')
   await expect(overlay.locator('dt')).toHaveText(['前左', '前中', '前右', '控制'])
   await expect(overlay.locator('dd')).toHaveText(['—', '—', '—', '—'])
@@ -1148,4 +1149,36 @@ test('monitoring is opt-in and the local trail cannot span different coordinate 
   await page.getByRole('button', { name: '返回并重新申请' }).click()
   await expect(page.getByRole('button', { name: '开始监看' })).toBeVisible()
   expect(viewing()).toBe(1)
+})
+
+test('optional controller setup captures five buttons locally and applies them in the workbench', async ({ page }) => {
+  await page.addInitScript(() => {
+    const device = {
+      id: 'test-pad', index: 0, connected: true, mapping: 'standard', axes: [0, 0, 0, 0],
+      buttons: Array.from({ length: 17 }, () => ({ pressed: false, value: 0, touched: false })),
+    }
+    Object.defineProperty(navigator, 'getGamepads', { value: () => [device] })
+  })
+  await page.route('**/api/vehicles/test-one/control/bench-clock', route =>
+    route.fulfill({ json: { epoch: 1, elapsed_ms: 100, receiver_ttl_ms: 0 } }))
+  await signIn(page, 'remote_operator')
+  await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
+  await page.getByRole('button', { name: '手柄设置与验证' }).click()
+  await expect(page.getByText(/请单按并松开 RT/)).toBeVisible()
+  await expect(page.getByRole('button', { name: '申请控制权', exact: true })).toHaveCount(0)
+  const save = page.getByRole('button', { name: '保存配置', exact: true })
+  await expect(save).toBeDisabled()
+  for (const index of [7, 5, 0, 3, 6]) {
+    await page.evaluate(i => { Object.assign(navigator.getGamepads()[0]!.buttons[i], { pressed: true }) }, index)
+    await expect(page.getByText('✓ 按钮 ' + index, { exact: true })).toBeVisible()
+    await page.evaluate(i => { Object.assign(navigator.getGamepads()[0]!.buttons[i], { pressed: false }) }, index)
+    await expect(page.getByText(/按下按钮：无/)).toBeVisible()
+  }
+  await expect(save).toBeEnabled()
+  await save.click()
+  await expect(page.getByText(/已保存到本浏览器/)).toBeVisible()
+  await page.getByRole('button', { name: '返回远程驾驶列表' }).click()
+  await page.getByRole('button', { name: '进入 测试车辆 工作台' }).click()
+  await expect(page.getByText('申请 / 释放 7 · 接管 5 · 急停 0 · 解除 3 · 换挡 6')).toBeVisible()
+  await expect(page.getByRole('button', { name: '确认映射', exact: true })).toBeEnabled()
 })

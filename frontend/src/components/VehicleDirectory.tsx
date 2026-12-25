@@ -17,7 +17,7 @@ interface Props {
 
 type DirectoryProps = Props & (
   | { view: 'monitor'; onSelect: (id: string) => void; onAlerts: (id: string) => void; groups?: VehicleAlertGroup[] }
-  | { view: 'drive'; onEnter: (id: string) => void; demoVideo?: boolean }
+  | { view: 'drive'; onSetup: () => void; onEnter: (id: string) => void; demoVideo?: boolean }
 )
 
 export default function VehicleDirectory(props: DirectoryProps) {
@@ -35,6 +35,7 @@ export default function VehicleDirectory(props: DirectoryProps) {
     <header className="page-title">
       <h1>{title}</h1>
       <span>共 {rows.length} 辆 · 在线 {rows.filter(row => row.online).length} 辆</span>
+      {driving && <button type="button" className="action ml-auto" onClick={props.onSetup}>手柄设置与验证</button>}
       {driving && !authenticated && <span className="ml-auto text-amber-200">布局预览 · 非真实车辆</span>}
     </header>
     <div className="directory-tools">
