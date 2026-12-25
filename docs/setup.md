@@ -2,24 +2,25 @@
 
 For a registry installation, download the Compose installer and its checksum.
 After verifying and extracting the archive, run `./install.sh` to pull the
-1.1.7 images from `registry.cn-hangzhou.aliyuncs.com/wheelos/saas`.
-[Compose installer](https://github.com/wheelos-service/remote-infra/releases/download/1.1.7/teleop-1.1.7-compose.tar.gz) · [SHA-256 checksum](https://github.com/wheelos-service/remote-infra/releases/download/1.1.7/teleop-1.1.7-compose.tar.gz.sha256)
+1.1.8 images from `registry.cn-hangzhou.aliyuncs.com/wheelos/saas`.
+[Compose installer](https://github.com/wheelos-service/remote-infra/releases/download/1.1.8/teleop-1.1.8-compose.tar.gz) · [SHA-256 checksum](https://github.com/wheelos-service/remote-infra/releases/download/1.1.8/teleop-1.1.8-compose.tar.gz.sha256)
 
-The offline Ubuntu 24.04 x86_64 package requires only Docker Engine, usable by
-your user without `sudo`. It includes all images and setup tools; no source
-checkout, compilation, or registry access is needed after downloading it.
+The [offline Ubuntu 24.04 x86_64 package](https://github.com/wheelos-service/remote-infra/releases/download/1.1.8/teleop-1.1.8-linux-amd64.tar.gz)
+includes all images and setup tools. Download its [SHA-256 checksum](https://github.com/wheelos-service/remote-infra/releases/download/1.1.8/teleop-1.1.8-linux-amd64.tar.gz.sha256)
+alongside it. You need Docker Engine usable by your OS user without `sudo`.
+You can install offline without a source checkout, compilation or registry access.
 
 ## 1. Deploy
 
-Extract `teleop-1.1.7-linux-amd64.tar.gz`. From the extracted directory,
+Extract `teleop-1.1.8-linux-amd64.tar.gz`. From the extracted directory,
 replace the example LAN IP and hostnames. Reserve the IP in your router or
 configure a static address. For the same application URLs in LAN and public
 deployments, configure internal DNS so both names resolve to this LAN IP:
 
 ```bash
-sha256sum --check teleop-1.1.7-linux-amd64.tar.gz.sha256
-tar -xzf teleop-1.1.7-linux-amd64.tar.gz
-cd teleop-1.1.7-linux-amd64
+sha256sum --check teleop-1.1.8-linux-amd64.tar.gz.sha256
+tar -xzf teleop-1.1.8-linux-amd64.tar.gz
+cd teleop-1.1.8-linux-amd64
 ./teleop --lan-ip 192.168.1.50 \
   --domain console.example.com --auth-domain login.example.com all
 ```
@@ -128,20 +129,39 @@ See [Operations](operations.md) for logs, backups, and troubleshooting, and
 
 ## Update an existing deployment
 
+Before upgrading to 1.1.8, finish all control sessions and [back up the private
+state and Docker volumes](operations.md#state-secrets-and-backups). Check for
+duplicate platform usernames and duplicate organization names. Each must be
+unique across the platform after trimming whitespace and ignoring case.
+Pending invitations reserve usernames and inactive organizations keep their
+names. If the Gateway reports conflicting record IDs, the migration rolls back.
+[Resolve the conflicts](admin-management.md) before retrying.
+
+Upgrade the Gateway, frontend and LiveKit together. The new installer and
+offline launcher generate the private settings for [LiveKit tracing](dashboard-trace.md#deployment-and-retention).
+For offline upgrades, run `./teleop --state /absolute/path/to/existing-state start`
+and then `./teleop --state /absolute/path/to/existing-state verify` from the
+new bundle as the installation owner.
+
 For a standard registry installation, extract the new release's Compose kit into a
-fresh directory. Back up the existing state and volumes, then run the new kit's
+fresh directory. Run the new kit's
 `./install.sh --state /absolute/path/to/existing-state --non-interactive` as the
 installation owner. Run `./install.sh --verify` afterward. The kit's `UPGRADE.md`
 covers recovery and backups.
 
 For an image update that preserves a customized generated Compose configuration,
 including external HTTPS ports and NAT mappings, install the [updater](../infra/scripts/teleop-update)
-from the 1.1.7 checkout, even if an older updater is installed. This version also enables
-Casdoor refresh tokens for existing installations. Install it with `sudo install -m 0755 infra/scripts/teleop-update /usr/local/bin/teleop-update`.
+from the 1.1.8 checkout. This command preserves existing service environments.
+If your configuration predates LiveKit tracing, recordings will lack LiveKit
+events until you regenerate the configuration with the new installer.
+Plan how to retain site-specific settings before regenerating it.
+
+Install the updater with `sudo install -m 0755 infra/scripts/teleop-update /usr/local/bin/teleop-update`.
 Run it as the deployment owner on the Docker host:
 
 ```bash
-teleop-update 1.1.7
+teleop-update 1.1.8 --check
+teleop-update 1.1.8
 ```
 
 The updater discovers the state directory from the Gateway. Supply `--state PATH`
