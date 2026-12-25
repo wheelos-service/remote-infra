@@ -2,11 +2,13 @@ import { CAMERA_TIMING } from '../lib/control-timing'
 import { Camera, Expand, Gauge, Maximize, Minimize, PanelsTopLeft, Pause, Play, VideoOff } from 'lucide-react'
 import React, { useEffect, useRef, useState } from 'react'
 import { Battery } from '../components/VehicleStatus'
+import VehicleCorridorOverlay from '../components/VehicleCorridorOverlay'
+import type { ReceivedCorridor } from '../lib/vehicle-corridor'
 import CameraHud from './CameraHud'
 import type { CameraInstruments, MessageLatency } from '../lib/camera-state'
 import { bindCameraFeed, type CameraFeedTrack, type CameraFrameStats } from '../lib/camera-feed'
 import { frontCameras, isSingleFront, rearCamera, visibleCameras } from '../lib/camera-view'
-import type { DrivingCamera, StampedCamera } from '../lib/camera-view'
+import type { DrivingCamera, FrontCamera, StampedCamera } from '../lib/camera-view'
 
 export type { FrontCamera } from '../lib/camera-view'
 export { frontCameras }
@@ -43,10 +45,11 @@ function FeedLatency({ camera, control, rear }: LatencySources & { rear: boolean
   </div>
 }
 
-function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented, latency }: {
+function CameraSlot({ name, label, track, corridor, live, inactive, failure, demoPaused, requireFrameCallback, onFrame, onProgress, onStats, onSample, onPresented, latency }: {
   name: DrivingCamera; label: string; track?: CameraFeedTrack; live: boolean; inactive?: boolean; failure?: string; requireFrameCallback?: boolean
   latency?: LatencySources
   demoPaused?: boolean
+  corridor?: ReceivedCorridor
   onFrame?: (name: DrivingCamera, live: boolean, track?: CameraFeedTrack) => void
   onProgress?: (name: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
   onPresented?: (name: DrivingCamera, track: CameraFeedTrack, count?: number, metadata?: VideoFrameCallbackMetadata, visible?: boolean) => void
@@ -98,6 +101,7 @@ function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, r
     </header>
     <div className="relative min-h-0 flex-1">
       <video muted playsInline aria-label={label + '视频'} ref={video} className={`h-full w-full object-contain ${hasRendered ? '' : 'opacity-0'}`} />
+      {live && corridor && <VehicleCorridorOverlay corridor={corridor} video={video.current} />}
       {!live && !demoPaused && hasRendered && (
         <span className="frame-warning pointer-events-none absolute right-2 top-2 rounded border border-amber-500/70 bg-amber-950/85 px-2 py-1 text-xs text-amber-200">
           {unavailable || (requireFrameCallback ? '画面卡顿 · 暂停发令' : '画面卡顿（监看）')}
@@ -115,7 +119,7 @@ function CameraSlot({ name, label, track, live, inactive, failure, demoPaused, r
 }
 
 export default function ThreeCameraView({
-  vehicleId, readings, playbackEpoch, demo, tracks = {}, frames = {}, failedCameras = {}, requireFrameCallback = false,
+  vehicleId, readings, playbackEpoch, demo, tracks = {}, corridors = {}, frames = {}, failedCameras = {}, requireFrameCallback = false,
   onFrame, onProgress, onStats, onSample, onPresented, latency,
 }: {
   vehicleId: string
@@ -124,6 +128,7 @@ export default function ThreeCameraView({
   playbackEpoch?: number
   demo?: { startFullscreen: boolean; paused: boolean; toggle: () => void; requestedGear: 'D' | 'R' }
   tracks?: Partial<Record<DrivingCamera, CameraFeedTrack>>
+  corridors?: Partial<Record<FrontCamera, ReceivedCorridor>>
   frames?: Partial<Record<DrivingCamera, CameraFeedTrack>>
   failedCameras?: Partial<Record<DrivingCamera, string>>
   requireFrameCallback?: boolean
@@ -175,7 +180,7 @@ export default function ThreeCameraView({
   const layout = instruments ? 'immersive' : singleFront ? 'single' : !fullscreen && focused ? 'focused' : 'triple'
   return <section ref={wall} className={fullscreen ? 'camera-wall fixed' : 'camera-wall'} aria-label={rear ? '倒车视频' : '前视视频'}>
     <header className="camera-toolbar">
-      <Title className="camera-title">{readings.row.id === vehicleId && readings.row.name ? readings.row.name : vehicleId}<span> · {rear ? '后视主画面' : singleFront ? '单路前视画面' : '三路前视画面'}</span></Title>
+      <Title className="camera-title">{readings.row.id === vehicleId && readings.row.name ? readings.row.name : vehicleId}<span> · {rear ? '后视主画面' : singleFront ? '单路前视画面' : '三路前视画面'}{Object.keys(corridors).length > 0 && ' · 轨迹为转向预测，非规划路径'}</span></Title>
       {reversing && <span role="status" className="text-amber-200">
         {readings.row.gear === 'R' ? '倒挡' : '挡位未知'}
         {singleFront || !tracks['rear-center'] ? ' · 后视不可用' : ''}
@@ -217,6 +222,7 @@ export default function ThreeCameraView({
           const inactive = camera.name === 'center' && name !== primary
           return <CameraSlot key={`${playbackEpoch}-${name}`} {...feed} inactive={inactive}
             track={tracks[name]} live={Boolean(tracks[name]) && frames[name] === tracks[name]}
+            corridor={inactive || name === 'rear-center' ? undefined : corridors[name]}
             latency={name === primary ? latency : undefined}
             failure={failedCameras[name]} requireFrameCallback={requireFrameCallback} demoPaused={demo?.paused}
             onFrame={onFrame} onProgress={onProgress} onStats={onStats} onSample={onSample} onPresented={onPresented} />

@@ -3,8 +3,9 @@ import { DataPacket_Kind, DisconnectReason, Room, RoomEvent, Track, type Partici
 import { ViewingLifecycle } from '../lib/viewing-lifecycle'
 import { newViewingId, isVehicleVideoSender } from '../lib/viewing-api'
 import { teleopConfig } from '../lib/teleop-config'
-import { isSingleFront, isSupportedCamera, trackCameraName, type DrivingCamera } from '../lib/camera-view'
+import { isSingleFront, isSupportedCamera, trackCameraName, type DrivingCamera, type FrontCamera } from '../lib/camera-view'
 import { decodeCameraState, type CameraState } from '../lib/camera-state'
+import { CORRIDOR_TOPIC, CorridorReceiver, type ReceivedCorridor } from '../lib/vehicle-corridor'
 import type { CameraFeedTrack } from '../lib/camera-feed'
 import type { TeleopDiagnosticsBuffer } from '../lib/teleop-diagnostics'
 
@@ -27,6 +28,7 @@ export function useDrivingCameras(
   const [playbackEpoch, setPlaybackEpoch] = useState<number>()
   const [cameraState, setCameraState] = useState<CameraState>()
   const [viewingSession, setViewingSession] = useState('')
+  const [corridors, setCorridors] = useState<Partial<Record<FrontCamera, ReceivedCorridor>>>({})
   const playbackRef = useRef<{
     onFrame: (camera: DrivingCamera, live: boolean, track: CameraFeedTrack) => void
     onProgress: (camera: DrivingCamera, track: CameraFeedTrack, visible: boolean) => void
@@ -43,9 +45,22 @@ export function useDrivingCameras(
     let observerEpoch = 0
     let transportConnected = false
     let lastState: CameraState | undefined
+    const receiver = new CorridorReceiver(vehicleId, ['camera0', 'camera', 'camera-left', 'camera-center', 'camera-right'])
+    const refreshCorridors = () => {
+      const next: Partial<Record<FrontCamera, ReceivedCorridor>> = {}
+      for (const [track, corridor] of Object.entries(lifecycle.active && transportConnected ? receiver.snapshot(performance.now()) : {})) {
+        const name = trackCameraName(track)
+        if (isSupportedCamera(name) && name !== 'rear-center') next[name] = corridor
+      }
+      if (!disposed) setCorridors(previous =>
+        Object.keys(previous).length === Object.keys(next).length &&
+        Object.entries(next).every(([name, corridor]) => previous[name as FrontCamera] === corridor) ? previous : next)
+    }
     const clearState = () => {
       lastState = undefined
       setCameraState(undefined)
+      receiver.clear()
+      setCorridors({})
     }
     let activeTracks: CameraTracks = {}
     let activeFailures: CameraFailures = {}
@@ -165,9 +180,14 @@ export function useDrivingCameras(
           }
         }
         observer.on(RoomEvent.DataReceived, (body, participant, kind, topic) => {
-          if (topic !== 'vehicle.state' || kind !== DataPacket_Kind.RELIABLE || !current() || !transportConnected ||
+          if (!current() || !transportConnected ||
               !participant || !isVehicleVideoSender(participant.identity, vehicleId) ||
               observer.remoteParticipants.get(participant.identity) !== participant) return
+          if (topic === CORRIDOR_TOPIC) {
+            if (receiver.accept(body, participant.identity, topic, performance.now())) refreshCorridors()
+            return
+          }
+          if (topic !== 'vehicle.state' || kind !== DataPacket_Kind.RELIABLE) return
           const sample = decodeCameraState(body, vehicleId, lastState)
           if (!sample) return
           lastState = sample
@@ -299,12 +319,14 @@ export function useDrivingCameras(
       else if (!event.persisted) void lifecycle.stop()
     }
     window.addEventListener('pagehide', leave)
+    const corridorTimer = setInterval(refreshCorridors, 50)
     void lifecycle.start()
     return () => {
       disposed = true
+      clearInterval(corridorTimer)
       window.removeEventListener('pagehide', leave)
       void lifecycle.stop()
     }
   }, [vehicleId, bearer, recoverViewing, diagnostics])
-  return { viewingSession, tracks, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, cameraState, reportFrame, reportProgress }
+  return { viewingSession, tracks, corridors, frames, failedCameras, connected, recovering, signalRecovering, error, playbackEpoch, cameraState, reportFrame, reportProgress }
 }

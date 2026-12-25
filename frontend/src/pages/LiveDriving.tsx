@@ -77,7 +77,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
       cameraView={<ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={vehicleId}
         readings={instruments}
         latency={observeOnly ? undefined : { camera: bench.latency, control: drivingEnabled ? readings.messageLatency : undefined }}
-        tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled}
+        tracks={cameras.tracks} corridors={cameras.corridors} frames={cameras.frames} failedCameras={cameras.failedCameras} requireFrameCallback={drivingEnabled}
         onFrame={trackChanged} onProgress={reportProgress} onStats={onStats} onSample={drivingEnabled ? bench.sample : undefined}
         onPresented={(name, track, count, metadata, visible) => {
           bench.present(name, track, count)
@@ -128,7 +128,7 @@ function MonitorCameraFeed({ readings, bearer, onState, onStop }: {
     </div>
     {cameras.error && <p role="alert" className="text-xs text-red-300">{cameras.error}</p>}
     <ThreeCameraView playbackEpoch={cameras.playbackEpoch} vehicleId={row.id} readings={readings}
-      tracks={cameras.tracks} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={(name, live, track) => {
+      tracks={cameras.tracks} corridors={cameras.corridors} frames={cameras.frames} failedCameras={cameras.failedCameras} onFrame={(name, live, track) => {
         if (!live) trace.clearFrame(name)
         reportFrame(name, live, track)
       }} onProgress={reportProgress}

@@ -10,6 +10,10 @@ export class Room extends LiveRoom {
   } as RemoteParticipant
   private readonly receive = (event: Event) => {
     const packet = new TextEncoder().encode(JSON.stringify((event as CustomEvent).detail))
+    if (event.type === 'test-corridor') {
+      this.emit(RoomEvent.DataReceived, packet, this.publisher, DataPacket_Kind.LOSSY, 'vehicle.corridor.v1')
+      return
+    }
     const topic = event.type === 'test-control-feedback' ? 'vehicle.control.feedback.v2' : 'vehicle.state'
     this.emit(RoomEvent.DataReceived, packet, this.publisher, DataPacket_Kind.RELIABLE, topic)
   }
@@ -30,12 +34,14 @@ export class Room extends LiveRoom {
     this.remoteParticipants.set(this.publisher.identity, this.publisher)
     window.addEventListener('test-track', this.publishTrack)
     window.addEventListener('test-vehicle-state', this.receive)
+    window.addEventListener('test-corridor', this.receive)
     window.addEventListener('test-control-feedback', this.receive)
     document.body.dataset.testRoom = 'connected'
   }
   disconnect = async () => {
     window.removeEventListener('test-track', this.publishTrack)
     window.removeEventListener('test-vehicle-state', this.receive)
+    window.removeEventListener('test-corridor', this.receive)
     window.removeEventListener('test-control-feedback', this.receive)
     delete document.body.dataset.testRoom
     this.remoteParticipants.clear()

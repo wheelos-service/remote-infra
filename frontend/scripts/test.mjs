@@ -32,6 +32,7 @@ const { outputFiles } = await esbuild.build({
     { in: 'src/lib/bench-camera.ts', out: 'bench-camera' },
     { in: 'src/lib/camera-feed.ts', out: 'camera-feed' },
     { in: 'src/lib/camera-state.ts', out: 'camera-state' },
+    { in: 'src/lib/vehicle-corridor.ts', out: 'vehicle-corridor' },
     { in: 'src/lib/fleet-map.ts', out: 'fleet-map' },
     { in: 'src/lib/mock-fleet.ts', out: 'mock-fleet' },
     { in: 'src/lib/dashboard-trace.ts', out: 'dashboard-trace' },
@@ -75,6 +76,7 @@ const v2GamepadMapping = layouts[0].mapping
 const cameraView = await loadBundle('camera-view')
 const cameraFeed = await loadBundle('camera-feed')
 const { cameraInstruments, cameraSample, decodeCameraState, displayChassisDeadline } = await loadBundle('camera-state')
+const { CorridorReceiver, CORRIDOR_TOPIC } = await loadBundle('vehicle-corridor')
 const fleetMap = await loadBundle('fleet-map')
 const mockFleet = await loadBundle('mock-fleet')
 const dashboard = await loadBundle('dashboard-data')
@@ -92,6 +94,155 @@ new Function('require', 'module', 'exports', authBundle.outputFiles[0].text)(
   createRequire(import.meta.url), authModule, authModule.exports,
 )
 const { authCallbackRoute, restoreAuthenticatedRoute } = authModule.exports
+
+function corridorBody(overrides = {}) {
+  return {
+    type: 'vehicle.corridor', schema_version: 1, vehicle_id: 'car-one',
+    stream_id: 'stream-one', camera_track: 'camera-center', sequence: 1,
+    ttl_ms: 200, valid: true, image_width: 640, image_height: 480,
+    calibration_id: 'test-calibration', frame_time_us: 1000000,
+    steering_time_us: 1000000, attitude_time_us: 1000000, max_distance_mm: 8000,
+    vertices: [[0, 0, 0], [4096, 0, 1000], [2048, 4096, 2000]],
+    triangles: [[0, 0, 1, 2]], ...overrides,
+  }
+}
+
+function corridorFragments(body) {
+  const text = JSON.stringify(body)
+  const parts = Math.ceil(text.length / 300)
+  return Array.from({ length: parts }, (_, part) => ({
+    type: 'vehicle.corridor.fragment', schema_version: 1,
+    vehicle_id: body.vehicle_id, stream_id: body.stream_id, camera_track: body.camera_track,
+    sequence: body.sequence, ttl_ms: body.ttl_ms, part, parts,
+    data: text.slice(part * 300, (part + 1) * 300),
+  }))
+}
+
+const corridorBytes = value => new TextEncoder().encode(JSON.stringify(value))
+const receiveCorridor = (receiver, body, now = 0) => corridorFragments(body)
+  .map(fragment => receiver.accept(corridorBytes(fragment), 'vehicle-car-one', CORRIDOR_TOPIC, now))
+
+test('corridor data channel authenticates routing and reassembles reordered, duplicated fragments', () => {
+  const receiver = new CorridorReceiver('car-one', ['camera-center'])
+  const fragments = corridorFragments(corridorBody())
+  const packet = corridorBytes(fragments[0])
+  assert.equal(receiver.accept(packet, 'vehicle-other', CORRIDOR_TOPIC, 0), false)
+  assert.equal(receiver.accept(packet, 'vehicle-car-one', 'vehicle.state', 0), false)
+  assert.deepEqual(receiver.snapshot(0), {})
+  assert.equal(receiver.accept(packet, 'vehicle-car-one', CORRIDOR_TOPIC, 0), true)
+  assert.equal(receiver.accept(packet, 'vehicle-car-one', CORRIDOR_TOPIC, 50), true)
+  for (const fragment of fragments.slice(1).reverse()) {
+    assert.equal(receiver.accept(corridorBytes(fragment), 'vehicle-car-one', CORRIDOR_TOPIC, 50), true)
+  }
+  assert.deepEqual(receiver.snapshot(50)['camera-center'].body, corridorBody())
+  assert.equal(receiver.snapshot(50)['camera-center'].expiresAtMs, 200)
+  assert.deepEqual(receiver.snapshot(200), {})
+  assert.equal(receiver.accept(packet, 'vehicle-car-one', CORRIDOR_TOPIC, 201), false)
+})
+
+test('corridor snapshots reject invalid geometry, routing, oversized payloads and corrupt fragments', () => {
+  for (const overrides of [
+    { vehicle_id: 'other' }, { camera_track: 'camera-right' }, { image_width: 0 },
+    { triangles: [[0, 0, 1, 9]] }, { vertices: [[0, 0, -1]] },
+    { vertices: [[0, Infinity, 0]] }, { frame_time_us: 1600000 }, { ttl_ms: 501 },
+    { sequence: Number.MAX_SAFE_INTEGER + 1 },
+  ]) {
+    const receiver = new CorridorReceiver('car-one', ['camera-center'])
+    receiveCorridor(receiver, corridorBody(overrides))
+    assert.deepEqual(receiver.snapshot(0), {}, JSON.stringify(overrides))
+  }
+  const receiver = new CorridorReceiver('car-one', ['camera-center'])
+  assert.equal(receiver.accept(new Uint8Array(1201), 'vehicle-car-one', CORRIDOR_TOPIC, 0), false)
+  assert.equal(receiver.accept(new Uint8Array([255]), 'vehicle-car-one', CORRIDOR_TOPIC, 0), false)
+  const fragments = corridorFragments(corridorBody())
+  const accept = value => receiver.accept(corridorBytes(value), 'vehicle-car-one', CORRIDOR_TOPIC, 0)
+  assert.equal(accept({ ...fragments[0], parts: 55 }), false)
+  assert.equal(accept({ ...fragments[0], data: '非 ASCII' }), false)
+  assert.equal(accept(fragments[0]), true)
+  assert.equal(accept({ ...fragments[0], data: 'conflicting duplicate' }), false)
+  for (const fragment of fragments.slice(1)) assert.equal(accept(fragment), false)
+  assert.deepEqual(receiver.snapshot(0), {})
+})
+
+test('corridor clears and newer snapshots supersede old sequences without reviving expired partial meshes', () => {
+  const receiver = new CorridorReceiver('car-one', ['camera-center', 'camera-left'])
+  receiveCorridor(receiver, corridorBody())
+  receiveCorridor(receiver, corridorBody({ sequence: 2, valid: false }), 10)
+  assert.deepEqual(receiver.snapshot(10), {})
+  receiveCorridor(receiver, corridorBody(), 20)
+  assert.deepEqual(receiver.snapshot(20), {})
+  const fragments = corridorFragments(corridorBody({ sequence: 3 }))
+  receiver.accept(corridorBytes(fragments[0]), 'vehicle-car-one', CORRIDOR_TOPIC, 20)
+  receiver.snapshot(220)
+  for (const fragment of fragments.slice(1)) {
+    assert.equal(receiver.accept(corridorBytes(fragment), 'vehicle-car-one', CORRIDOR_TOPIC, 221), false)
+  }
+  assert.deepEqual(receiver.snapshot(221), {})
+  receiveCorridor(receiver, corridorBody({ sequence: 4 }), 230)
+  receiveCorridor(receiver, corridorBody({ camera_track: 'camera-left', sequence: 5 }), 230)
+  assert.equal(Object.keys(receiver.snapshot(230)).length, 2)
+  receiveCorridor(receiver, corridorBody({ stream_id: 'stream-two' }), 240)
+  assert.deepEqual(Object.keys(receiver.snapshot(240)), ['camera-center'])
+  receiveCorridor(receiver, corridorBody({ sequence: 6 }), 250)
+  assert.equal(receiver.snapshot(250)['camera-center'].body.stream_id, 'stream-two')
+})
+
+test('corridor envelope must match the reassembled snapshot', () => {
+  const receiver = new CorridorReceiver('car-one', ['camera-center'])
+  for (const fragment of corridorFragments(corridorBody())) {
+    receiver.accept(corridorBytes({ ...fragment, sequence: 2 }), 'vehicle-car-one', CORRIDOR_TOPIC, 0)
+  }
+  assert.deepEqual(receiver.snapshot(0), {})
+})
+
+const overlayBundle = await esbuild.build({
+  stdin: {
+    contents: `export { default } from './src/components/VehicleCorridorOverlay';
+      export { default as ThreeCameraView } from './src/pages/ThreeCameraView';`,
+    resolveDir: process.cwd(), loader: 'tsx',
+  },
+  external: ['react'], jsx: 'automatic',
+  bundle: true, format: 'cjs', platform: 'node', write: false,
+})
+const overlayModule = { exports: {} }
+new Function('require', 'module', 'exports', overlayBundle.outputFiles[0].text)(
+  createRequire(import.meta.url), overlayModule, overlayModule.exports,
+)
+
+test('corridor overlay preserves image aspect ratio and hides expired or mismatched video geometry', () => {
+  const require = createRequire(import.meta.url)
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const React = require('react')
+  const Overlay = overlayModule.exports.default
+  const render = (corridor, video) => renderToStaticMarkup(React.createElement(Overlay, { corridor, video }))
+  const corridor = { body: corridorBody(), expiresAtMs: performance.now() + 10000 }
+  const video = { videoWidth: 640, videoHeight: 480 }
+  const markup = render(corridor, video)
+  assert.match(markup, /viewBox="0 0 640 480"/)
+  assert.match(markup, /preserveAspectRatio="xMidYMid meet"/)
+  assert.match(markup, /points="0,0 640,0 320,480"/)
+  assert.equal(render({ ...corridor, expiresAtMs: 0 }, video), '')
+  assert.equal(render(corridor, { videoWidth: 320, videoHeight: 240 }), '')
+  assert.equal(render(corridor, null), '')
+})
+
+test('single-camera corridor monitoring keeps its own slot without changing the three-camera driving gate', () => {
+  const require = createRequire(import.meta.url)
+  const { renderToStaticMarkup } = require('react-dom/server')
+  const React = require('react')
+  const view = tracks => renderToStaticMarkup(React.createElement(overlayModule.exports.ThreeCameraView, {
+    vehicleId: 'car-one', tracks, readings: { row: { id: 'car-one' } },
+  }))
+  const single = view({ front: {} })
+  assert.match(single, /data-camera="front"/)
+  assert.doesNotMatch(single, /data-camera="center"/)
+  const three = view({ left: {}, center: {}, right: {} })
+  for (const name of ['left', 'center', 'right']) assert.match(three, new RegExp(`data-camera="${name}"`))
+  assert.equal(cameraFeed.threeCamerasReady({ front: true }), false)
+  const receiver = new CorridorReceiver('car-one', ['camera0'])
+  receiveCorridor(receiver, corridorBody({ camera_track: 'camera0' }))
+  assert.equal(cameraView.trackCameraName(Object.keys(receiver.snapshot(0))[0]), 'front')
+})
 
 test('callback restoration notifies HashRouter after replacing browser history', () => {
   const previousWindow = globalThis.window
@@ -1395,7 +1546,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
             export const useState = value => {
               const h = globalThis.__videoHookHarness, i = h.states.length
               h.states.push(value)
-              return [value, next => { h.states[i] = next }]
+              return [value, next => { h.states[i] = typeof next === 'function' ? next(h.states[i]) : next }]
             }
             export const useEffect = fn => { globalThis.__videoHookHarness.effects.push(fn) }
           `, loader: 'js' }
@@ -1424,6 +1575,7 @@ test('camera hook separates transport and fresh frames and ignores old Room even
           return { contents: `
             export class ViewingLifecycle {
               constructor(options) { this.options = options; globalThis.__videoHookHarness.lifecycle = this }
+              get active() { return globalThis.__videoHookHarness.current }
               async start() {
                 const h = globalThis.__videoHookHarness
                 this.observer = this.options.createObserver('token', {
@@ -1445,10 +1597,11 @@ test('camera hook separates transport and fresh frames and ignores old Room even
       },
     }],
   })
+  let cleanup
   try {
     const module = await import(`data:text/javascript;base64,${Buffer.from(bundle.outputFiles[0].contents).toString('base64')}`)
     const cameras = module.useDrivingCameras('car-test', 'test-bearer', true)
-    const cleanup = harness.effects[0]()
+    cleanup = harness.effects[0]()
     await new Promise(resolve => setImmediate(resolve))
     const room = harness.rooms[0]
     assert.equal(harness.states[3], true)
@@ -1471,6 +1624,18 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     assert.equal(harness.states[8], undefined)
     send()
     assert.ok(harness.states[8])
+    const corridors = () => harness.states[10]
+    const sendCorridor = (sequence, sender = participant) => {
+      for (const fragment of corridorFragments(corridorBody({ vehicle_id: 'car-test', sequence }))) {
+        room.emit('DataReceived', corridorBytes(fragment), sender, 1, CORRIDOR_TOPIC)
+      }
+    }
+    sendCorridor(1, { ...participant })
+    assert.deepEqual(corridors(), {}, 'only the current vehicle participant may publish corridors')
+    sendCorridor(1)
+    assert.equal(corridors().center.body.sequence, 1)
+    assert.equal(harness.states[8].telemetry.chassis.message.throttle_percentage, 10)
+    assert.deepEqual(harness.states[2], {}, 'corridor data cannot mark a camera live')
     cameras.reportProgress('left', tracks.left)
     assert.equal(harness.states[2].left, tracks.left)
     room.emit('SignalReconnecting')
@@ -1481,10 +1646,19 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     assert.equal(harness.states[8], undefined, 'reconnecting must clear and ignore measurements')
     assert.equal(harness.states[3], false)
     assert.deepEqual(harness.states[2], {})
+    assert.deepEqual(corridors(), {}, 'reconnecting clears corridor overlays')
+    sendCorridor(1)
+    assert.deepEqual(corridors(), {}, 'corridors are ignored while reconnecting')
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     room.emit('Reconnected')
     assert.equal(harness.states[3], true, 'transport can recover before camera frames')
     assert.deepEqual(harness.states[2], {}, 'in-reconnect frames do not count')
+    sendCorridor(1)
+    assert.deepEqual(corridors(), {}, 'previous sequence cannot reappear after reconnect')
+    sendCorridor(2)
+    assert.equal(corridors().center.body.sequence, 2, 'new corridor resumes after reconnect')
+    room.emit('ParticipantDisconnected', participant)
+    assert.deepEqual(corridors(), {}, 'publisher departure clears its overlays')
     cameras.reportProgress('left', tracks.left)
     assert.deepEqual(harness.states[2], { left: tracks.left })
     cameras.reportProgress('center', {})
@@ -1496,10 +1670,12 @@ test('camera hook separates transport and fresh frames and ignores old Room even
     room.emit('Reconnected')
     send()
     assert.equal(harness.states[8], undefined)
+    sendCorridor(3)
+    assert.deepEqual(corridors(), {}, 'retired Room cannot restore corridor overlays')
     for (const [name, track] of Object.entries(tracks)) cameras.reportProgress(name, track)
     assert.deepEqual(harness.states[2], {}, 'stale Room events cannot restore frames')
-    cleanup()
   } finally {
+    cleanup?.()
     window.addEventListener = originalAdd
     window.removeEventListener = originalRemove
     delete globalThis.__videoHookHarness
