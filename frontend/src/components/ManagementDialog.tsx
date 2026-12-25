@@ -18,7 +18,7 @@ export function ManagementDialog({ label, description, initialName, confirmation
   const name = value.trim()
   const valid = destructive
     ? confirmation === undefined || (confirmation.length > 0 && value === confirmation)
-    : Boolean(name) && !/[\u0000-\u001f\u007f-\u009f]/.test(name) && new TextEncoder().encode(name).length <= 200
+    : Boolean(name) && !/\p{Cc}/u.test(name) && new TextEncoder().encode(name).length <= 200
   return <>
     <button type="button" className="action" disabled={disabled} onClick={() => {
       setError('')

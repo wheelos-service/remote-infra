@@ -160,7 +160,7 @@ async function signIn(page: Page, role: 'viewer' | 'remote_operator' | 'org_admi
   page.once('dialog', dialog => dialog.accept('local-fixture'))
   await page.goto('/?dev=1#/')
   await page.getByRole('button', { name: '本机开发令牌登录' }).click()
-  await expect(page.getByRole('button', { name: '选中 test-one' })).toBeVisible()
+  await expect(page.getByRole('button', { name: '选中 测试车辆' })).toBeVisible()
   await expect(page.getByLabel('车辆位置地图')).toHaveCount(0)
   return { organization, viewing: () => viewing }
 }
@@ -168,7 +168,7 @@ async function signIn(page: Page, role: 'viewer' | 'remote_operator' | 'org_admi
 test('organization driver view keeps diagnostics separate on viewing failure @a11y', async ({ page }) => {
   const { viewing } = await signIn(page)
   await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
-  await page.getByRole('button', { name: '进入 test-one 工作台' }).press('Enter')
+  await page.getByRole('button', { name: '进入 测试车辆 工作台' }).press('Enter')
   await expect(page.getByText(/监看租约请求失败/)).toBeVisible()
   await expect(page.getByRole('button', { name: '申请控制权' })).toBeDisabled()
   await expect(page.getByText('近期链路日志')).toHaveCount(0)
@@ -219,7 +219,7 @@ async function openOperatorWorkbench(page: Page) {
     route.fulfill({ json: { epoch: 1, elapsed_ms: 100, receiver_ttl_ms: 0 } }))
   const { viewing } = await signIn(page, 'remote_operator')
   await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
-  await page.getByRole('button', { name: '进入 test-one 工作台' }).click()
+  await page.getByRole('button', { name: '进入 测试车辆 工作台' }).click()
   await expect(page.getByText(/监看租约请求失败/)).toBeVisible()
   await expect(page.getByText('手柄检测与映射')).toBeVisible()
   return viewing
@@ -786,11 +786,11 @@ async function openViewingRoom(page: Page, screen: 'monitor' | 'drive' | 'operat
   await page.route('**/api/vehicles/test-one/viewing/*/release', route => route.fulfill({ status: 204 }))
   if (screen !== 'monitor') {
     await page.getByRole('button', { name: '远程驾驶', exact: true }).click()
-    await page.getByRole('button', { name: '进入 test-one 工作台' }).click()
+    await page.getByRole('button', { name: '进入 测试车辆 工作台' }).click()
     await expect(page.getByRole('button', { name: '申请控制权' })).toBeDisabled()
   } else {
     await page.getByRole('button', { name: '车辆监控', exact: true }).click()
-    await page.getByRole('button', { name: '查看车辆 test-one', exact: true }).click()
+    await page.getByRole('button', { name: '查看车辆 测试车辆', exact: true }).click()
     await page.getByRole('button', { name: '开始监看' }).click()
   }
   await expect(page.getByText(/已连接 · 0\/3 路出帧/)).toBeVisible()
@@ -1094,7 +1094,7 @@ test('monitoring is opt-in and the local trail cannot span different coordinate 
     online: true, control: { status: 'free', is_self: false },
   })
   await page.getByRole('button', { name: '车辆监控', exact: true }).click()
-  await page.getByRole('button', { name: '查看车辆 test-one', exact: true }).click()
+  await page.getByRole('button', { name: '查看车辆 测试车辆', exact: true }).click()
   await expect(page.getByRole('button', { name: '全屏查看' })).toHaveCount(0)
   expect(viewing()).toBe(0)
   await page.getByRole('button', { name: '开始监看' }).click()
