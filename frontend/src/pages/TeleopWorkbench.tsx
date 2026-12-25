@@ -1,3 +1,4 @@
+import { VehicleId } from '../components/VehicleId'
 import { cameraInstruments } from '../lib/camera-state'
 import { ArrowLeft, ArrowUpRight, MapPinOff } from 'lucide-react'
 import { Battery, Connection } from '../components/VehicleStatus'
@@ -34,7 +35,8 @@ const TeleopWorkbench: React.FC<TeleopWorkbenchProps> = ({
   <div className="driving" data-testid="remote-driving-workbench">
     <header className="page-title">
       <button type="button" disabled={busy} onClick={onBack} className="action"><ArrowLeft size={16} aria-hidden="true" />返回远程驾驶列表</button>
-      <h1>{vehicleId} · 远程驾驶工作台</h1>
+      <h1>{row.name || vehicleId} · 远程驾驶工作台</h1>
+      <VehicleId id={vehicleId} />
       <Connection online={row.online} />
       <span>{row.control}</span>
       {!authenticated && <span className="text-amber-200">模拟数据 · {videoStatus ?? '视频未接入'} · 不可控制</span>}
@@ -56,7 +58,7 @@ const TeleopWorkbench: React.FC<TeleopWorkbenchProps> = ({
       {controlPanel}
       <section className="pane">
         <header className="pane-header flex-wrap">
-          <h2>车辆状态</h2><span>{vehicleId} · {runModeLabel}</span>
+          <h2>车辆状态</h2><span>{row.name || vehicleId} · {runModeLabel}</span>
         </header>
         <dl className="vehicle-readings">
           <div><dt>车速</dt><dd>{speedKph === undefined ? '未知' : <>{speedKph.toFixed(1)} <small>km/h</small></>}</dd></div>

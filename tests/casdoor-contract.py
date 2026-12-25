@@ -380,7 +380,7 @@ def main():
             print("PASS Casdoor v4.25.0: Basic-header management, create/reconcile person and vehicle, "
                   "one-week personnel PKCE/login-cookie policy and client_credentials subject/audience/scope, "
                   "negative scope/secret, rotation; native invitation/recovery/first login, "
-                  "Gateway onboarding and actual protected Python installation.")
+                  "Gateway onboarding, ticket redemption and vehicle identity checks.")
             print("Rotation rejects future grants with the old secret; already issued JWTs remain "
                   "subject to Gateway expiry/revocation. Mail is captured in an isolated SMTP sink; "
                   "no production delivery or physical-driving claim.")

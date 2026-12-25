@@ -432,6 +432,20 @@ func (api *DataAPI) get(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	claims := r.Context().Value("user").(*UserClaims)
+	if acks, ok := value["acknowledgements"].([]map[string]any); ok && len(acks) > 0 && claims.managed != nil && managedRuntime != nil {
+		ids := make([]string, len(acks))
+		for i, ack := range acks {
+			ids[i], _ = ack["operator_id"].(string)
+		}
+		// A missing label must never hide the underlying vehicle data.
+		if names, err := managedRuntime.store.MemberNames(r.Context(), claims.Organization, ids); err == nil {
+			for i, ack := range acks {
+				if name, ok := names[ids[i]]; ok {
+					ack["operator_name"] = name
+				}
+			}
+		}
+	}
 	value["can_manage"] = claims.managed == nil && canControl(claims) &&
 		api.authorizer.Authorize(claims, r.PathValue("vehicle_id"), ControlPermission)
 	writeJSON(w, 200, value)

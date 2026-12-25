@@ -1,3 +1,4 @@
+import { namedVehicles } from '../lib/vehicle-names'
 import React, { useCallback, useEffect, useRef, useState } from 'react'
 import { useAuth } from '../app/AuthProvider'
 import { useVehicles } from '../hooks/use-vehicles'
@@ -83,7 +84,7 @@ function LiveWorkbench({ vehicleId, bearer, onBusyChange, onClose, observeOnly, 
           trace.frame(name, track, metadata, visible)
         }} />}
       controlPanel={drivingEnabled
-      ? <DrivingControlPanel vehicleId={vehicleId} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onReadingsChange={setReadings} onIntent={onIntent} diagnostics={diagnostics.current} trace={trace} />
+      ? <DrivingControlPanel vehicleId={vehicleId} vehicleName={row.name} bearer={bearer} videoReady={bench.ready} verifyVideo={bench.check} receiverReady={bench.receiverReady} requestBlocker={bench.requestBlocker} onBusyChange={onBusy} onReadingsChange={setReadings} onIntent={onIntent} diagnostics={diagnostics.current} trace={trace} />
       : <div className="observation-only">
           <button type="button" disabled aria-describedby="control-denied-reason"
             className="rounded border border-slate-700 px-3 py-2 opacity-40">申请控制权</button>
@@ -168,9 +169,10 @@ export function AuthorizedVehicleContent({ section, selected = '', onSelect, onM
   const controlGranted = canControlVehicle(auth.authorizationContext, auth.organizationId, selected)
   const observeOnly = section !== 'drive' || !controlGranted
   const selectedAuthorized = selected && (auth.controlBusy || vehicles.entries.some(vehicle => vehicle.vehicle_id === selected))
-  const rows = vehicles.entries.map(entry => overviewVehicle(entry, undefined, undefined, performance.now()))
+  const entries = namedVehicles(vehicles.entries)
+  const rows = entries.map(entry => overviewVehicle(entry, undefined, undefined, performance.now()))
   const retainedRow = useRef<OverviewVehicle | undefined>(undefined)
-  const entry = vehicles.entries.find(value => value.vehicle_id === selected)
+  const entry = entries.find(value => value.vehicle_id === selected)
   const row = rows.find(value => value.id === selected)
   if (row) retainedRow.current = row
   const [scrollTop, setScrollTop] = useState(0)
@@ -189,7 +191,7 @@ export function AuthorizedVehicleContent({ section, selected = '', onSelect, onM
       : <section className="space-y-3">
         {!auth.accessToken && <p className="text-xs text-slate-400">请先登录。</p>}
         {vehicles.status === 'loading' && <p className="text-xs">正在加载车辆目录…</p>}
-        {section === 'fleet' ? <FleetOverviewContent entries={vehicles.entries} data={{}} authenticated selected={selected}
+        {section === 'fleet' ? <FleetOverviewContent entries={entries} data={{}} authenticated selected={selected}
           onSelect={(id, detail) => detail ? onMonitor(id) : onSelect(id)} onAlerts={onAlerts} query={query}
           filter={filter === 'alerts' ? 'all' : filter} onQuery={onQuery} onFilter={onFilter} />
           : section === 'monitor' ? <VehicleMonitorList rows={rows} list={list} onListChange={onListChange}

@@ -334,6 +334,7 @@ func (s *Store) AddExistingMember(ctx context.Context, actor, orgID, issuer, sub
 }
 
 func (s *Store) registerPerson(ctx context.Context, actor, orgID, issuer, name, subject string, existingOnly bool) (Person, error) {
+	name = strings.TrimSpace(name)
 	if !validText(name, 200) || !validText(issuer, 2048) || !validText(subject, 512) {
 		return Person{}, ErrInvalidRegistration
 	}
@@ -352,6 +353,9 @@ func (s *Store) registerPerson(ctx context.Context, actor, orgID, issuer, name, 
 	if errors.Is(err, sql.ErrNoRows) {
 		if !platform || existingOnly {
 			return Person{}, ErrIdentityBindingRestricted
+		}
+		if err := checkUsername(ctx, tx, name, ""); err != nil {
+			return Person{}, err
 		}
 		p.UserID = uuid.NewString()
 		if _, err = tx.ExecContext(ctx, `INSERT INTO authz_users(user_id,status,name) VALUES($1,'active',$2)`, p.UserID, name); err != nil {
@@ -386,6 +390,7 @@ func (s *Store) CreateOrganization(ctx context.Context, actor, orgID, name strin
 	if actor, err = canonicalUUID(actor); err != nil {
 		return Organization{}, ErrInvalidRegistration
 	}
+	name = strings.TrimSpace(name)
 	if orgID == "" {
 		orgID = uuid.NewString()
 	} else if orgID, err = canonicalUUID(orgID); err != nil {
@@ -655,7 +660,8 @@ func (s *Store) RemoveVehicle(ctx context.Context, actor, orgID, vehicleID strin
 		WHERE operation_id IN (SELECT operation_id FROM authz_onboarding_operations WHERE org_id=$1 AND vehicle_id=$2)`, orgID, vehicleID); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE authz_onboarding_operations SET request=request-'vehicle_number',updated_at=now()
+	if _, err := tx.ExecContext(ctx, `UPDATE authz_onboarding_operations SET request=request-'vehicle_number',updated_at=now(),
+        status='failed',error_code='VEHICLE_REMOVED',credential_ciphertext=NULL
 		WHERE org_id=$1 AND vehicle_id=$2 AND kind='vehicle'`, orgID, vehicleID); err != nil {
 		return err
 	}
@@ -740,6 +746,12 @@ func commitManagement(ctx context.Context, tx *sql.Tx, version int64, actor, org
 func mutationError(err error) error {
 	var pg *pgconn.PgError
 	if errors.As(err, &pg) && (pg.Code == "23505" || pg.Code == "40001") {
+		switch pg.ConstraintName {
+		case "authz_org_name_key":
+			return ErrOrganizationNameTaken
+		case "authz_user_name_key", "authz_pending_name_key", "authz_onboarding_username_reservation":
+			return ErrUsernameTaken
+		}
 		return ErrConflict
 	}
 	return err
@@ -818,6 +830,8 @@ type BootstrapInput struct {
 // exact input is a no-op; it never restores privileges or rebinds an identity.
 func (s *Store) Bootstrap(ctx context.Context, in BootstrapInput) error {
 	var err error
+	in.OrganizationName = strings.TrimSpace(in.OrganizationName)
+	in.Name = strings.TrimSpace(in.Name)
 	in.OrganizationID, err = canonicalUUID(in.OrganizationID)
 	if err != nil {
 		return ErrInvalidRegistration
@@ -868,6 +882,9 @@ func (s *Store) Bootstrap(ctx context.Context, in BootstrapInput) error {
 		return tx.Commit()
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
+		return err
+	}
+	if err := checkUsername(ctx, tx, in.Name, ""); err != nil {
 		return err
 	}
 	if _, err := tx.ExecContext(ctx, `INSERT INTO authz_organizations(org_id,status,name) VALUES($1,'active',$2)`, in.OrganizationID, in.OrganizationName); err != nil {

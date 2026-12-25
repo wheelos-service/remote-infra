@@ -1,3 +1,4 @@
+import { VehicleId } from '../components/VehicleId'
 import { useState } from 'react'
 import { ArrowRight, CarFront, ChevronRight, CircleGauge, ListFilter, MapPinOff, Radio, ScanLine, TriangleAlert, Truck } from 'lucide-react'
 import { Battery, Connection, VehicleSearch } from '../components/VehicleStatus'
@@ -85,19 +86,19 @@ export function FleetOverviewContent({ selected, onSelect, onAlerts, initialFocu
         {!map && <p className="map-notice"><MapPinOff size={16} aria-hidden="true" />组织地图未接入，仅显示授权车辆数据。</p>}
         <div className="fleet-rows">
           <div className="row-head" aria-hidden="true">
-            <span>车辆编号</span><span className="expanded-column">连接</span>
+            <span>车辆名称</span><span className="expanded-column">连接</span>
             <span>驾驶模式</span><span>健康状态</span>
             <span className="expanded-column">远程会话</span>
             <span className="expanded-column">挡位</span>
             <span className="speed">车速 <small>km/h</small></span>
             <span className="expanded-column age">最近上报</span><span className="energy">电量</span>
           </div>
-          {visible.map(row => <button key={row.id} type="button" aria-label={`选中 ${row.id}`} aria-pressed={selected === row.id}
+          {visible.map(row => <button key={row.id} type="button" aria-label={`选中 ${row.name}`} aria-pressed={selected === row.id}
             aria-describedby={`state-${row.id}`} className="vehicle-row"
             title={`${row.name} · ${row.online ? '在线' : '离线'} · ${duration(row.receiptAge)} · ${row.locationReason}`}
             onClick={() => { onSelect(row.id); setFocusPosition(row.position ? { x: row.position.x, y: row.position.y } : undefined) }}>
             <span className="unit-name">
-              <span className={`signal ${row.online ? 'online' : ''}`} /><strong>{row.id}</strong>
+              <span className={`signal ${row.online ? 'online' : ''}`} /><strong>{row.name}</strong>
             </span>
             <span className="expanded-column"><Connection online={row.online} /></span>
             <span>
@@ -120,7 +121,8 @@ export function FleetOverviewContent({ selected, onSelect, onAlerts, initialFocu
         <footer className="selection">
           {target ? <>
             <div className="selection-head">
-              <h3><CarFront size={18} aria-hidden="true" />{target.id}</h3>
+              <h3><CarFront size={18} aria-hidden="true" />{target.name}</h3>
+              <VehicleId id={target.id} />
               <Connection online={target.online} />
               <span>{target.modeLabel}</span>
               <span className="ml-auto">{target.control}</span>

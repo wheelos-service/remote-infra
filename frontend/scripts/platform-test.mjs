@@ -12,6 +12,7 @@ const bundle = await esbuild.build({
       import {StaticRouter} from 'react-router';
       import OperationsPlatform from './src/pages/OperationsPlatform';
       export * from './src/lib/organization-context';
+      export {vehicleTimeline} from './src/lib/vehicle-alerts';
       export {fetchVehicles} from './src/lib/vehicles-api';
       export {ViewingLifecycle} from './src/lib/viewing-lifecycle';
       export {ControlSessionClient} from './src/lib/control-session-client';
@@ -299,4 +300,51 @@ test('simulation controller retains its original organization throughout its ses
     await controller.release()
     api.setRequestOrganization('')
   }
+})
+
+test('vehicle names and unique suffixes follow the directory through monitoring, driving, cameras and tasks', () => {
+  const member = { ...auth, accessToken: 'test', organizationId: orgA,
+    organizations: [{ org_id: orgA, name: 'Fleet', role: 'viewer', scope: 'none', vehicle_ids: [] }] }
+  const entries = ['v-1abcdef', 'v-2abcdef', 'v-fallback'].map(vehicle_id => ({
+    vehicle_id, name: vehicle_id === 'v-fallback' ? '  ' : '东区巡检', state: null,
+    received_at_ms: null, server_time_ms: Date.now(), online: false, control: { status: 'free', is_self: false },
+  }))
+  for (const page of ['fleet', 'monitor', 'drive', 'tasks']) {
+    const html = api.render(member, '/?page=' + page, entries)
+    assert.match(html, /东区巡检 · 1abcdef/)
+    assert.match(html, /东区巡检 · 2abcdef/)
+    assert.match(html, />v-fallback</)
+  }
+  const monitor = api.render(member, '/?page=monitor&vehicle=v-1abcdef&view=detail', entries)
+  assert.match(monitor, /<h1>东区巡检 · 1abcdef<\/h1>/)
+  assert.match(monitor, /车辆 ID<\/summary><code[^>]*>v-1abcdef/)
+  const drive = api.render(member, '/?page=drive&driveVehicle=v-2abcdef', entries)
+  assert.match(drive, /东区巡检 · 2abcdef · 远程驾驶工作台/)
+  assert.match(drive, /camera-title">东区巡检 · 2abcdef/)
+})
+
+test('account menu uses platform names without changing the principal or requiring membership', () => {
+  const member = { ...auth, accessToken: 'test', operator: { Name: orgB },
+    authorizationContext: { mode: 'managed', username: '林一', user_id: orgB, platform_admin: true, organizations: [] } }
+  const html = api.render(member, '/')
+  assert.match(html, /<summary[^>]*>林一 ▾/)
+  assert.match(html, /账号详情.*用户 ID · 22222222/)
+  assert.match(html, /修改用户名/)
+  assert.match(html, /href="#\/admin"/)
+  const legacy = api.render({ ...member, authorizationContext: { mode: 'static', organizations: [], control_vehicle_ids: [] } }, '/')
+  assert.match(legacy, /<summary[^>]*>22222222/)
+  assert.doesNotMatch(legacy, /修改用户名/)
+})
+
+test('timeline labels use current usernames with opaque IDs retained for attribution', () => {
+  const ack = { event_id: 'event', operator_id: orgB, acknowledged_at_ms: 4 }
+  const timeline = record => api.vehicleTimeline({
+    vehicle_id: 'car', acknowledgements: [record],
+    events: [{ vehicle_id: 'car', event_id: 'event', fault_key: 'test', transition: 'raised', occurred_at_ms: 1 }],
+  }).find(item => item.kind === 'human')
+  const named = timeline({ ...ack, operator_name: '林一' })
+  assert.equal(named.operator, '林一')
+  assert.equal(named.operatorId, orgB)
+  assert.equal(timeline(ack).operator, orgB)
+  assert.equal(named.id, timeline(ack).id)
 })

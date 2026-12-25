@@ -1,3 +1,4 @@
+import { VehicleId } from '../../components/VehicleId'
 import { useState } from 'react'
 import { CircleCheck, CircleHelp, Clock, ClipboardList, Plus, X } from 'lucide-react'
 import { useMockFleet } from '../../app/MockFleetProvider'
@@ -12,6 +13,7 @@ export default function TaskCenter({ vehicles }: { vehicles: { id: string; name:
   const mock = useMockFleet()
   const [selectedTaskId, setSelectedTaskId] = useState<string>()
   const [creating, setCreating] = useState(false)
+  const names = new Map(vehicles.map(vehicle => [vehicle.id, vehicle.name || vehicle.id]))
   const tasks = dashboardTasks(mock.data)
   const selected = tasks.find(task => task.id === selectedTaskId) ?? tasks[0]
   const count = (status: keyof typeof statusLabels) => tasks.filter(task => task.status === status).length
@@ -40,7 +42,7 @@ export default function TaskCenter({ vehicles }: { vehicles: { id: string; name:
           {tasks.map(task => <button type="button" key={task.id} className="queue-entry"
             aria-pressed={task.id === selected?.id} onClick={() => setSelectedTaskId(task.id)}>
             <span className="flex flex-wrap items-center gap-3">
-              <strong className="text-sm">{task.vehicleId}</strong>
+              <strong className="text-sm">{names.get(task.vehicleId) ?? task.vehicleId}</strong>
               <span className={task.status === 'completed' ? 'text-emerald-300' : 'text-amber-200'}>{statusLabels[task.status]}</span>
               <span className="text-slate-400">优先级 · {task.priority}</span>
               <span className="ml-auto text-slate-400">计划开始 {task.plannedStart}</span>
@@ -50,9 +52,10 @@ export default function TaskCenter({ vehicles }: { vehicles: { id: string; name:
         </div>
         {selected ? <div className="p-5">
           <h2 className="mb-4 text-base font-semibold">任务详情</h2>
+          <VehicleId id={selected.vehicleId} />
           <dl className="task-fields">
             {[
-              ['车辆', selected.vehicleId], ['任务编号', selected.id], ['任务类型', selected.type],
+              ['车辆', names.get(selected.vehicleId) ?? selected.vehicleId], ['任务编号', selected.id], ['任务类型', selected.type],
               ['创建人', selected.createdBy], ['创建时间', selected.createdAt], ['计划开始', selected.plannedStart],
               ['原请求编号', selected.from], ['地图标识', selected.to],
             ].map(([label, value]) => <div key={label}><dt>{label}</dt><dd>{value}</dd></div>)}

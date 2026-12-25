@@ -1,3 +1,4 @@
+import { namedVehicles } from '../lib/vehicle-names'
 import { useAuth } from '../app/AuthProvider'
 import { useVehicles } from '../hooks/use-vehicles'
 import { hasVehicleContext } from '../lib/organization-context'
@@ -18,7 +19,7 @@ export default function TaskManagement() {
         <select aria-label="任务车辆" disabled title="任务服务暂不可用"
           className="ml-2 rounded border border-slate-700 bg-slate-950 p-2 disabled:opacity-40">
           <option value="">全部车辆</option>
-          {vehicles.entries.map(entry => <option key={entry.vehicle_id} value={entry.vehicle_id}>{entry.name || entry.vehicle_id}</option>)}
+          {namedVehicles(vehicles.entries).map(entry => <option key={entry.vehicle_id} value={entry.vehicle_id}>{entry.name || entry.vehicle_id}</option>)}
         </select>
       </label>
     </div>

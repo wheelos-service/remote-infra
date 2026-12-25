@@ -1348,3 +1348,80 @@ func TestManagedNativeAcquisitionRejectsBeforeReservingAuthority(t *testing.T) {
 		})
 	}
 }
+
+func TestManagedRuntimePostgresRenameSelf(t *testing.T) {
+	f := newManagedFixture(t)
+	for _, actor := range []string{"admin", "viewer"} {
+		f.request(t, "POST", usernamePath, actor, "", `{"name":"other","user_id":"`+f.operatorID+`"}`, 400)
+	}
+	f.request(t, "POST", usernamePath, "device-one", "", `{"name":"other"}`, 403)
+	f.request(t, "POST", usernamePath, "viewer", "", `{"name":"  "}`, 400)
+	w := f.request(t, "POST", usernamePath, "viewer", "", `{"name":" Operator "}`, 409)
+	if !strings.Contains(w.Body.String(), "用户名") {
+		t.Fatal(w.Body)
+	}
+	if _, err := f.store.AddExistingMember(context.Background(), f.adminID, f.otherOrgID, managedTestIssuer, "viewer"); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", usernamePath, "viewer", "", `{"name":" 林一 "}`, 200)
+	for _, org := range []string{f.orgID, f.otherOrgID} {
+		person, err := f.store.UserAssignment(context.Background(), f.viewerID, org)
+		if err != nil || person.Name != "林一" {
+			t.Fatalf("%+v %v", person, err)
+		}
+	}
+	w = f.request(t, "GET", "/api/organizations/context", "viewer", "", "", 200)
+	if !strings.Contains(w.Body.String(), `"username":"林一"`) {
+		t.Fatal(w.Body)
+	}
+	var previous string
+	if err := f.db.QueryRow("SELECT previous_name FROM authz_username_events WHERE user_id=$1", f.viewerID).Scan(&previous); err != nil || previous != "viewer" {
+		t.Fatalf("%s %v", previous, err)
+	}
+}
+
+func TestManagedRuntimePostgresRenameOrganization(t *testing.T) {
+	f := newManagedFixture(t)
+	path := "/api/admin/organizations/" + f.orgID + "/name"
+	f.request(t, "POST", path, "viewer", "", `{"name":"North"}`, 403)
+	f.request(t, "POST", path, "admin", "", `{"name":"North","org_id":"override"}`, 400)
+	f.request(t, "POST", path, "other-admin", "", `{"name":" North "}`, 200)
+	w := f.request(t, "POST", path, "admin", "", `{"name":" OTHER "}`, 409)
+	if !strings.Contains(w.Body.String(), "组织名称") {
+		t.Fatal(w.Body)
+	}
+	if _, err := f.store.AssignManagedRole(context.Background(), authorization.Assignment{ActorUserID: f.adminID, UserID: f.viewerID, OrganizationID: f.orgID, Role: authorization.RoleOrgAdmin, Scope: authorization.ScopeAll}); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", path, "viewer", "", `{"name":"南区"}`, 200)
+	f.request(t, "POST", "/api/admin/organizations/"+f.otherOrgID+"/name", "viewer", "", `{"name":"East"}`, 403)
+	w = f.request(t, "GET", "/api/organizations/context", "operator", "", "", 200)
+	if !strings.Contains(w.Body.String(), "南区") {
+		t.Fatal(w.Body)
+	}
+	var count int
+	if err := f.db.QueryRow("SELECT count(*) FROM authz_audit_events WHERE event_type='organization_renamed' AND org_id=$1", f.orgID).Scan(&count); err != nil || count != 2 {
+		t.Fatalf("%d %v", count, err)
+	}
+}
+
+func TestManagedRuntimePostgresRenameVehicle(t *testing.T) {
+	f := newManagedFixture(t)
+	path := "/api/admin/organizations/" + f.orgID + "/vehicles/"
+	f.request(t, "POST", path+"car-one/name", "operator", "", `{"name":"West"}`, 403)
+	f.request(t, "POST", path+"car-other/name", "admin", "", `{"name":"West"}`, 403)
+	f.request(t, "POST", path+"car-one/name", "admin", "", `{"name":"  "}`, 400)
+	f.request(t, "POST", path+"car-one/name", "admin", "", `{"name":" West "}`, 200)
+	if _, err := f.store.AssignManagedRole(context.Background(), authorization.Assignment{ActorUserID: f.adminID, UserID: f.viewerID, OrganizationID: f.orgID, Role: authorization.RoleOrgAdmin, Scope: authorization.ScopeAll}); err != nil {
+		t.Fatal(err)
+	}
+	f.request(t, "POST", path+"car-two/name", "viewer", "", `{"name":"West"}`, 200)
+	w := f.request(t, "GET", "/api/vehicles", "operator", f.orgID, "", 200)
+	if strings.Count(w.Body.String(), `"name":"West"`) != 2 {
+		t.Fatal(w.Body)
+	}
+	v, err := f.store.ResolveVehicle(context.Background(), managedTestIssuer, "device-one")
+	if err != nil || v.VehicleID != "car-one" || v.Name != "West" {
+		t.Fatalf("%+v %v", v, err)
+	}
+}

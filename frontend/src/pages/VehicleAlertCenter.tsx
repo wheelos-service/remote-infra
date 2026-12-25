@@ -1,3 +1,4 @@
+import { VehicleId } from '../components/VehicleId'
 import React, { useState } from 'react'
 import { ArrowLeft, BellOff } from 'lucide-react'
 import { useMockFleet } from '../app/MockFleetProvider'
@@ -72,7 +73,7 @@ export default function VehicleAlertCenter({ active, filters, section, onSection
     }} /> : <>
     {active && <DebugSection title="告警事件标识">
       <dl>{visible.flatMap(group => group.alerts.map(item => <div key={item.id}>
-        <dt>{group.vehicleId} · {item.faultKey}</dt>
+        <dt>{group.name} · {item.faultKey}</dt>
         <dd>{item.events.map(event => event.event_id).join(' · ')}</dd>
       </div>))}</dl>
     </DebugSection>}
@@ -83,7 +84,7 @@ export default function VehicleAlertCenter({ active, filters, section, onSection
           <select aria-label="告警车辆" value={filters.vehicle} onChange={(event) => change({ vehicle: event.target.value })}
             className="rounded border border-slate-700 bg-slate-950 p-2 text-slate-200">
             <option value="">全部车辆</option>
-            {mock.vehicles.entries.map((item) => <option key={item.vehicle_id} value={item.vehicle_id}>{item.vehicle_id}</option>)}
+            {mock.vehicles.entries.map((item) => <option key={item.vehicle_id} value={item.vehicle_id}>{item.name || item.vehicle_id}</option>)}
           </select>
         </label>
         <label className="flex items-center gap-2 text-xs text-slate-400">设备状态
@@ -125,13 +126,13 @@ export default function VehicleAlertCenter({ active, filters, section, onSection
             {['车辆', '告警', '严重度', '设备状态', '发生时间', '恢复时间', '操作'].map((label) => <th key={label} className="whitespace-nowrap px-4 py-3 font-normal">{label}</th>)}
           </tr></thead>
           <tbody>{visible.flatMap((group) => group.alerts.map((item) => <tr key={item.id} className="border-t border-slate-800">
-            <th scope="row" className="px-4 py-3"><strong>{group.vehicleId}</strong></th>
+            <th scope="row" className="px-4 py-3"><strong>{group.name}</strong></th>
             <td className="history-message px-4 py-3"><p>{item.events.at(-1)?.message}</p></td>
             <td className="whitespace-nowrap px-4 py-3" data-severity={item.severity}>{severityLabel(item.severity)}</td>
             <td className="whitespace-nowrap px-4 py-3">{alertStateLabel(item.state)}</td>
             <td className="history-time px-4 py-3 text-slate-400"><span aria-hidden="true">发生时间</span>{item.historyIncomplete ? '起点不完整' : time(item.startedAt)}</td>
             <td className="history-time px-4 py-3 text-slate-400"><span aria-hidden="true">恢复时间</span>{item.recoveredAt ? time(item.recoveredAt) : '—'}</td>
-            <td className="history-action px-4 py-3"><button type="button" aria-label={`查看过程 ${group.vehicleId} · ${item.events.at(-1)?.message ?? severityLabel(item.severity)}`} onClick={() => {
+            <td className="history-action px-4 py-3"><button type="button" aria-label={`查看过程 ${group.name} · ${item.events.at(-1)?.message ?? severityLabel(item.severity)}`} onClick={() => {
               onChange({ ...initialAlertFilters, state: 'all', vehicle: group.vehicleId, selectedVehicle: group.vehicleId, selectedAlert: item.id })
               onSection('work')
             }} className="text-sky-300">查看过程</button></td>
@@ -145,10 +146,10 @@ export default function VehicleAlertCenter({ active, filters, section, onSection
           <h2 className="font-medium">车辆处置队列</h2><span className="text-slate-400">匹配 {visible.length} 辆 · {visible.reduce((sum, group) => sum + group.alerts.length, 0)} 项</span>
         </header>
         <div className="min-h-0 flex-1 overflow-y-auto">
-          {visible.map((group) => <button type="button" key={group.vehicleId} aria-label={`查看 ${group.vehicleId} 告警`}
+          {visible.map((group) => <button type="button" key={group.vehicleId} aria-label={`查看 ${group.name} 告警`}
             aria-pressed={selected?.vehicleId === group.vehicleId} onClick={() => change({ selectedVehicle: group.vehicleId, selectedAlert: '' })}
             className="queue-entry">
-            <div className="flex items-center justify-between gap-2"><strong className="text-sm">{group.vehicleId}</strong>
+            <div className="flex items-center justify-between gap-2"><strong className="text-sm">{group.name}</strong>
               <span className="text-xs font-medium" data-severity={group.severity}>{severityLabel(group.severity)}</span></div>
             <p className="mt-2 text-xs text-slate-300">全车待恢复 {group.pending} 项 · 当前匹配 {group.alerts.length} 项</p>
             <p className="mt-2 line-clamp-2 text-xs leading-5 text-slate-400">{group.alerts.map((item) => item.events.at(-1)?.message).join('；')}</p>
@@ -161,7 +162,8 @@ export default function VehicleAlertCenter({ active, filters, section, onSection
       {selected && fullGroup ? <section className="flex min-h-0 min-w-0 flex-col overflow-hidden pane">
         <header className="border-b border-slate-800 p-4">
           <div className="flex flex-wrap items-center justify-between gap-3">
-            <div><h2 className="text-sm font-semibold">{selected.vehicleId} · 车辆告警</h2>
+            <div><h2 className="text-sm font-semibold">{selected.name} · 车辆告警</h2>
+              <VehicleId id={selected.vehicleId} />
               <p className="mt-1 text-xs text-slate-400">{vehicle?.online ? '在线' : '离线 / 状态未知'} · {vehicle?.modeLabel ?? '驾驶模式未知'} · 全车待恢复 {fullGroup.pending} 项</p></div>
             <div className="flex gap-2 text-xs">
               <button type="button" onClick={() => onNavigate(selected.vehicleId)} className="action primary">车辆详情</button>

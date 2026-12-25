@@ -112,7 +112,7 @@ export function adminErrorMessage(error: unknown): string {
   return `${error.message}${error.code ? ` (${error.code})` : ''}${error.requestId ? ` · request_id: ${error.requestId}` : ''}`
 }
 
-async function request(path: string, token: string, body?: unknown, signal?: AbortSignal): Promise<unknown> {
+async function request(path: string, token: string, body?: unknown, signal?: AbortSignal, area: 'admin' | 'auth' = 'admin', method = body === undefined ? 'GET' : 'POST'): Promise<unknown> {
   if (!token) throw new AdminApiError('请先登录管理员账号。', 401)
   const controller = new AbortController()
   const cancel = () => controller.abort()
@@ -120,9 +120,9 @@ async function request(path: string, token: string, body?: unknown, signal?: Abo
   if (signal?.aborted) controller.abort()
   const timeout = setTimeout(cancel, 8000)
   try {
-    const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/admin${path}`, {
-      method: body === undefined ? 'GET' : 'POST',
-      headers: { Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
+    const response = await fetch(`${teleopConfig.gatewayUrl.replace(/\/$/, '')}/api/${area}${path}`, {
+      method,
+      headers: { Accept: 'application/json', Authorization: `Bearer ${token}`, ...(body === undefined ? {} : { 'Content-Type': 'application/json' }) },
       ...(body === undefined ? {} : { body: JSON.stringify(body) }),
       cache: 'no-store', signal: controller.signal,
     })
@@ -134,6 +134,8 @@ async function request(path: string, token: string, body?: unknown, signal?: Abo
       const code = detail.success ? detail.data.code : undefined
       const message = code === 'MANAGED_DRAIN_REQUIRED'
         ? '未保存：当前部署要求管理维护模式，且视频/驾驶会话与已签发令牌的 TTL 必须排空。请联系运维完成维护准备后手动重试；不会自动生效。'
+        : code === 'MANAGED_LAST_ADMIN' ? '必须保留至少一位组织管理员。'
+        : code === 'MANAGED_SELF_ASSIGNMENT' ? '不能移除自己或修改自己的权限。'
         : response.status === 401 ? '登录已失效，请退出后重新登录。'
           : response.status === 403 ? '当前账号没有此组织的管理权限。'
             : (detail.success ? detail.data.error : text.trim()) || `管理请求失败 (${response.status})`
@@ -232,4 +234,41 @@ export async function retryOnboarding(orgId: string, token: string, operationId:
 }
 export async function createInstallationTicket(orgId: string, token: string, operationId: string, signal?: AbortSignal): Promise<InstallationTicket> {
   return parse(installationTicketSchema, await request(`${onboardingPath(orgId)}/${encodeURIComponent(operationId)}/installation-ticket`, token, {}, signal))
+}
+
+export async function renameSelf(token: string, name: string) {
+  await request('/me/username', token, { name: name.trim() }, undefined, 'auth')
+}
+
+async function remove(path: string, token: string) {
+  await request(path, token, undefined, undefined, 'admin', 'DELETE')
+}
+
+export function removeVehicle(orgId: string, token: string, id: string) {
+  return remove(`${orgPath(orgId)}/vehicles/${encodeURIComponent(id)}`, token)
+}
+
+export function removeMember(orgId: string, token: string, id: string) {
+  return remove(`${orgPath(orgId)}/members/${encodeURIComponent(id)}`, token)
+}
+
+export function revokeAssignment(orgId: string, token: string, id: string) {
+  return remove(`${orgPath(orgId)}/assignments/${encodeURIComponent(id)}`, token)
+}
+
+export async function createOrganization(token: string, name: string) {
+  return parse(z.object({ org_id: z.string().uuid(), name: z.string() }),
+    await request('/organizations', token, { name: name.trim() }))
+}
+
+export async function renameOrganization(orgId: string, token: string, name: string) {
+  await request(`${orgPath(orgId)}/name`, token, { name: name.trim() })
+}
+
+export function disableOrganization(orgId: string, token: string) {
+  return remove(orgPath(orgId), token)
+}
+
+export async function renameVehicle(orgId: string, token: string, id: string, name: string) {
+  await request(`${orgPath(orgId)}/vehicles/${encodeURIComponent(id)}/name`, token, { name: name.trim() })
 }

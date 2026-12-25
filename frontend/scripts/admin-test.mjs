@@ -12,6 +12,8 @@ const { outputFiles } = await esbuild.build({
       import {renderToStaticMarkup} from 'react-dom/server';
       import {StaticRouter} from 'react-router';
       import Admin, {AdminForms, AdminNotice, RoleRangeFields, OnboardingForms, OnboardingOperations, InstallationInstructions, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText} from './src/pages/Admin';
+      export {ManagementDialog} from './src/components/ManagementDialog';
+      export {OrganizationActions} from './src/pages/Admin';
       import * as api from './src/lib/admin-api';
       export {vehicleBootstrapJSON} from './src/lib/vehicle-bootstrap';
       export {api, RoleRangeFields, OnboardingForms, OnboardingOperations, OnboardingManager, AdminTabs, AdminDirectory, DeviceEnrollmentPanel, VehicleRegistration, CopyText};
@@ -567,7 +569,7 @@ test('recovery enrollment cannot override its bound vehicle, rejection and appro
     const html = renderTree(tree)
     assert.match(html, /恢复已有车辆凭据/)
     assert.match(html, /保留原车辆和组织绑定/)
-    assert.match(html, /已绑定车辆 ID：.*existing-car/)
+    assert.match(html, /已绑定车辆：existing-car.*车辆 ID<\/summary>.*existing-car/)
     assert.doesNotMatch(html, /name="vehicle_number"|name="vehicle_id"|name="name"/)
     elements(tree, 'button').find(button => button.props.children === '拒绝申请').props.onClick(); await settle()
     assert.deepEqual(requests[1].body, {})
@@ -971,4 +973,136 @@ test('clipboard failure leaves selectable registration content and gives a manua
   await elements(tree, 'button')[0].props.onClick()
   assert.match(renderTree(harness.render()), /手动复制/)
   assert.equal(elements(harness.render(), 'textarea')[0].props.readOnly, true)
+})
+
+test('self rename sends only the trimmed name and reports conflicts without double submission', async () => {
+  const original = globalThis.fetch
+  const calls = []
+  globalThis.fetch = async (url, init) => {
+    calls.push([url, init.method, JSON.parse(init.body)])
+    return Response.json({ error: '用户名已被使用', code: 'USERNAME_TAKEN' }, { status: 409 })
+  }
+  try {
+    const dialog = componentTree(module.exports.ManagementDialog, {
+      label: '修改用户名', initialName: ' 林一 ', onSave: name => api.renameSelf('test', name),
+    })
+    const form = elements(dialog.render(), 'form')[0]
+    const submit = () => form.props.onSubmit({ preventDefault() {} })
+    await Promise.all([submit(), submit()])
+    assert.deepEqual(calls, [['https://admin.test.invalid/api/auth/me/username', 'POST', { name: '林一' }]])
+    assert.match(renderTree(dialog.render()), /用户名已被使用/)
+  } finally { globalThis.fetch = original }
+})
+
+async function checkDelete(operation, path) {
+  const original = globalThis.fetch
+  const requests = []
+  globalThis.fetch = async (url, options) => {
+    requests.push([url, options.method, options.body])
+    return Response.json({ status: 'ok' })
+  }
+  try {
+    await operation()
+    assert.deepEqual(requests, [[`https://admin.test.invalid/api/admin/organizations/org${path}`, 'DELETE', undefined]])
+  } finally { globalThis.fetch = original }
+}
+
+test('removing a vehicle requires confirmation and targets only its ID', async () => {
+  const props = { ...baseProps, tab: 'vehicles', query: '', actions: {
+    removeVehicle: id => api.removeVehicle('org', 'test', id),
+  } }
+  const tree = AdminDirectory(props)
+  const dialog = elements(tree, module.exports.ManagementDialog).find(item => item.props.label === '移除车辆')
+  assert.match(renderDirectory(props), /确认移除车辆/)
+  await checkDelete(() => elements(componentTree(dialog.type, dialog.props).render(), 'form')[0].props.onSubmit({ preventDefault() {} }), '/vehicles/car-1')
+})
+
+test('only other members can be removed and usernames stay read-only', async () => {
+  const props = { ...baseProps, tab: 'people', query: '', actions: { selfId: person.user_id } }
+  assert.doesNotMatch(renderDirectory(props), /移除成员|配置权限|修改用户名/)
+  props.actions.selfId = 'self'
+  assert.match(renderDirectory(props), /确认移除成员/)
+  assert.doesNotMatch(renderDirectory(props), /修改用户名/)
+  await checkDelete(() => api.removeMember('org', 'test', person.user_id), '/members/user-1')
+})
+
+test('revocation is limited to other active members with a role', async () => {
+  const props = { ...baseProps, tab: 'permissions', query: '', actions: { selfId: 'other' } }
+  assert.match(renderDirectory(props), /确认撤销权限/)
+  for (const other of [{ ...person, role: '' }, { ...person, status: 'removed' }, { ...person, user_id: 'other' }]) {
+    assert.doesNotMatch(renderDirectory({ ...props, people: [other] }), /撤销权限/)
+  }
+  await checkDelete(() => api.revokeAssignment('org', 'test', person.user_id), '/assignments/user-1')
+})
+
+function organizationActions(platform_admin, organization) {
+  return module.exports.OrganizationActions({ context: { platform_admin }, token: 'test', organization, onChange: operation => operation() })
+}
+
+test('platform admins can create their first organization and select its generated ID', async () => {
+  assert.doesNotMatch(renderTree(organizationActions(false)), /创建组织/)
+  const dialog = elements(organizationActions(true), module.exports.ManagementDialog)[0]
+  assert.equal(dialog.props.label, '创建组织')
+  const original = globalThis.fetch
+  const org_id = webcrypto.randomUUID()
+  globalThis.fetch = async (url, options) => {
+    assert.match(url, /\/api\/admin\/organizations$/)
+    assert.deepEqual(JSON.parse(options.body), { name: '南区' })
+    return Response.json({ org_id, name: '南区' }, { status: 201 })
+  }
+  try { assert.equal(await dialog.props.onSave(' 南区 '), org_id) } finally { globalThis.fetch = original }
+})
+
+test('organization managers can rename their current organization without creating one', () => {
+  const actions = organizationActions(false, { org_id: 'org', name: '北区' })
+  assert.match(renderTree(actions), /修改组织名称/)
+  assert.doesNotMatch(renderTree(actions), /创建组织/)
+  assert.equal(elements(actions, module.exports.ManagementDialog)[0].props.initialName, '北区')
+})
+
+test('only platform admins can deactivate and must type the exact current name', async () => {
+  const org = { org_id: 'org', name: 'West' }
+  assert.doesNotMatch(renderTree(organizationActions(false, org)), /停用组织/)
+  const actions = organizationActions(true, org)
+  const dialog = elements(actions, module.exports.ManagementDialog).find(item => item.props.label === '停用组织')
+  const harness = componentTree(dialog.type, dialog.props)
+  const submit = () => elements(harness.render(), 'form')[0].props.onSubmit({ preventDefault() {} })
+  const type = value => elements(harness.render(), 'input')[0].props.onChange({ target: { value } })
+  await checkDelete(async () => {
+    for (const wrong of ['', 'west', 'West ']) {
+      type(wrong)
+      assert.equal(elements(harness.render(), 'button').at(-1).props.disabled, true)
+      await submit()
+    }
+    type(org.name)
+    await submit()
+  }, '')
+})
+
+test('vehicle rename preserves the selected ID and submits only the new name', async () => {
+  const calls = []
+  const tree = AdminDirectory({ ...baseProps, tab: 'vehicles', query: '', actions: {
+    renameVehicle: (...args) => calls.push(args),
+  } })
+  const dialog = elements(tree, module.exports.ManagementDialog).find(item => item.props.label === '修改车辆名称')
+  assert.equal(dialog.props.initialName, vehicle.name)
+  await dialog.props.onSave('West')
+  assert.deepEqual(calls, [[vehicle.vehicle_id, 'West']])
+})
+
+test('admin ID searches keep duplicate vehicle labels stable and show expandable details', () => {
+  const vehicles = ['v-00111111', 'v-00222222'].map(vehicle_id => ({ ...vehicle, vehicle_id }))
+  const html = renderDirectory({ ...baseProps, vehicles, tab: 'vehicles', query: 'v-00222222' })
+  assert.match(html, /Vehicle · 222222/)
+  assert.doesNotMatch(html, /111111/)
+  assert.match(html, /车辆 ID<\/summary><code[^>]*>v-00222222/)
+})
+
+test('member directory supports ID search without exposing IDs as the primary label', () => {
+  const props = { ...baseProps, people: [{ ...person, name: '林一' }], query: person.user_id, tab: 'people' }
+  const html = renderDirectory(props)
+  assert.match(html, />林一<.*身份详情.*user-1/)
+  assert.doesNotMatch(html, /修改用户名/)
+  const legacy = renderDirectory({ ...props, people: [{ ...person, name: '' }] })
+  assert.match(legacy, />user-1</)
 })

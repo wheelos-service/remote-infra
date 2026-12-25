@@ -175,6 +175,9 @@ func (s *Store) Migrate(ctx context.Context) error {
 			return fmt.Errorf("apply authorization migration: %w", err)
 		}
 	}
+	if err := migrateNames(ctx, tx); err != nil {
+		return fmt.Errorf("check managed names: %w", err)
+	}
 	if err := tx.Commit(); err != nil {
 		return fmt.Errorf("commit authorization migration: %w", err)
 	}

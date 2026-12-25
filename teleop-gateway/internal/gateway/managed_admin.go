@@ -6,13 +6,18 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/daohu527/livekit-infra/backend/internal/authorization"
 	"github.com/google/uuid"
 )
 
-// ManagedAdminAPI is the manual-provisioning pilot, not a Casdoor credential
-// service. Every write requires the runtime drain guard, including expansions.
+const vehicleNamePattern = "POST /api/admin/organizations/{org_id}/vehicles/{vehicle_id}/name"
+const organizationNamePattern = "POST /api/admin/organizations/{org_id}/name"
+const usernamePath = "/api/auth/me/username"
+
+// ManagedAdminAPI manages platform identities and organization resources.
+// Non-revoking writes can coexist with active RTC readers under BeforeAdditive.
 type ManagedAdminAPI struct {
 	Store             *authorization.Store
 	TrustedIssuer     string
@@ -25,8 +30,11 @@ type ManagedAdminAPI struct {
 func (api *ManagedAdminAPI) Register(mux *http.ServeMux, authenticate func(http.Handler) http.Handler) {
 	for _, pattern := range []string{
 		"GET /api/organizations/context",
+		"POST " + usernamePath,
 		"GET /api/admin/context",
 		"POST /api/admin/organizations",
+		organizationNamePattern,
+		vehicleNamePattern,
 		"DELETE /api/admin/organizations/{org_id}",
 		"GET /api/admin/organizations/{org_id}/people",
 		"POST /api/admin/organizations/{org_id}/people",
@@ -51,6 +59,27 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if api.Store == nil || api.TrustedIssuer == "" {
 		writeDiagnosticError(w, r, "managed authorization is unavailable", "MANAGED_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
+		return
+	}
+	if r.URL.Path == usernamePath {
+		var body struct {
+			Name string `json:"name"`
+		}
+		if err := decodeManagedBody(w, r, &body, "name"); err != nil {
+			managedAdminError(w, r, authorization.ErrInvalidRegistration)
+			return
+		}
+		release := api.guardWrite(w, r, "", true)
+		if release == nil {
+			return
+		}
+		defer release()
+		if err := api.Store.RenameSelf(r.Context(), claims.UserID, body.Name); err != nil {
+			managedAdminError(w, r, err)
+			return
+		}
+		body.Name = strings.TrimSpace(body.Name)
+		writeJSON(w, http.StatusOK, body)
 		return
 	}
 	if r.URL.Path == "/api/organizations/context" {
@@ -97,28 +126,8 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 			writeDiagnosticError(w, r, "invalid organization ID", "MANAGED_INVALID_REQUEST", http.StatusBadRequest)
 			return
 		}
-		guard := api.BeforeAdditive
-		if guard == nil && api.Runtime != nil {
-			guard = api.Runtime.BeforeAdditive
-		}
-		if guard == nil {
-			guard = api.BeforeMutation
-		}
-		if guard == nil {
-			writeDiagnosticError(w, r, "management writes require a runtime drain guard", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-			return
-		}
-		release, err := guard(r.Context(), organization.OrganizationID)
-		if err != nil {
-			if errors.Is(err, errManagedDrain) || errors.Is(err, errManagedMaintenance) {
-				writeDiagnosticError(w, r, err.Error(), "MANAGED_DRAIN_REQUIRED", http.StatusConflict)
-			} else {
-				writeDiagnosticError(w, r, "management drain verification is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-			}
-			return
-		}
+		release := api.guardWrite(w, r, organization.OrganizationID, true)
 		if release == nil {
-			writeDiagnosticError(w, r, "management drain guard is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
 			return
 		}
 		defer release()
@@ -151,6 +160,9 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, result)
 		return
 	}
+	var rename struct {
+		Name string `json:"name"`
+	}
 	var person struct {
 		Name    string `json:"name"`
 		Subject string `json:"subject"`
@@ -168,6 +180,8 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if r.Method == http.MethodPost {
 		switch r.Pattern {
+		case organizationNamePattern, vehicleNamePattern:
+			err = decodeManagedBody(w, r, &rename, "name")
 		case "POST /api/admin/organizations/{org_id}/members":
 			err = decodeManagedBody(w, r, &person, "subject")
 		case "POST /api/admin/organizations/{org_id}/people":
@@ -191,27 +205,27 @@ func (api *ManagedAdminAPI) serveHTTP(w http.ResponseWriter, r *http.Request) {
 		managedAdminError(w, r, authorization.ErrNotOrganizationAdmin)
 		return
 	}
-	if api.BeforeMutation == nil {
-		writeDiagnosticError(w, r, "management writes require a runtime drain guard", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-		return
-	}
-	release, err := api.BeforeMutation(r.Context(), orgID)
-	if err != nil {
-		if errors.Is(err, errManagedDrain) || errors.Is(err, errManagedMaintenance) {
-			writeDiagnosticError(w, r, err.Error(), "MANAGED_DRAIN_REQUIRED", http.StatusConflict)
-		} else {
-			writeDiagnosticError(w, r, "management drain verification is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
-		}
-		return
-	}
+	release := api.guardWrite(w, r, orgID, r.Pattern == organizationNamePattern || r.Pattern == vehicleNamePattern)
 	if release == nil {
-		writeDiagnosticError(w, r, "management drain guard is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
 		return
 	}
 	defer release()
 	// Authorization is rechecked by the store transaction after acquiring the
 	// guard; a pre-guard administrator snapshot cannot authorize a stale write.
 	switch r.Pattern {
+	case vehicleNamePattern:
+		id := r.PathValue("vehicle_id")
+		if err := api.Store.RenameVehicle(r.Context(), claims.UserID, orgID, id, rename.Name); err != nil {
+			managedAdminError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, map[string]string{"vehicle_id": id, "name": strings.TrimSpace(rename.Name)})
+	case organizationNamePattern:
+		if err := api.Store.RenameOrganization(r.Context(), claims.UserID, orgID, rename.Name); err != nil {
+			managedAdminError(w, r, err)
+			return
+		}
+		writeJSON(w, http.StatusOK, authorization.Organization{OrganizationID: orgID, Name: strings.TrimSpace(rename.Name)})
 	case "DELETE /api/admin/organizations/{org_id}":
 		vehicleIDs, err := api.Store.DisableOrganization(r.Context(), claims.UserID, orgID)
 		if err != nil {
@@ -300,8 +314,12 @@ func managedAdminError(w http.ResponseWriter, r *http.Request, err error) {
 		writeDiagnosticError(w, r, "self registration or role assignment is not permitted", "MANAGED_SELF_ASSIGNMENT", http.StatusForbidden)
 	case errors.Is(err, authorization.ErrLastOrganizationAdmin):
 		writeDiagnosticError(w, r, "the last organization administrator cannot be removed", "MANAGED_LAST_ADMIN", http.StatusConflict)
+	case errors.Is(err, authorization.ErrOrganizationNameTaken):
+		writeDiagnosticError(w, r, "组织名称已被使用，请更换名称", "ORGANIZATION_NAME_TAKEN", http.StatusConflict)
+	case errors.Is(err, authorization.ErrUsernameTaken):
+		writeDiagnosticError(w, r, "用户名已被使用，请更换用户名", "USERNAME_TAKEN", http.StatusConflict)
 	case errors.Is(err, authorization.ErrConflict):
-		writeDiagnosticError(w, r, "resource already exists or concurrent change; refresh before retrying", "MANAGED_CONFLICT", http.StatusConflict)
+		writeDiagnosticError(w, r, "资源已存在或刚被修改，请刷新后重试", "MANAGED_CONFLICT", http.StatusConflict)
 	default:
 		writeDiagnosticError(w, r, "managed authorization storage is unavailable", "MANAGED_STORE_UNAVAILABLE", http.StatusServiceUnavailable)
 	}
@@ -350,4 +368,35 @@ func decodeManagedBody(w http.ResponseWriter, r *http.Request, target any, field
 		return err
 	}
 	return json.Unmarshal(data, target)
+}
+
+func (api *ManagedAdminAPI) guardWrite(w http.ResponseWriter, r *http.Request, orgID string, additive bool) func() {
+	guard := api.BeforeMutation
+	if additive {
+		guard = api.BeforeAdditive
+		if guard == nil && api.Runtime != nil {
+			guard = api.Runtime.BeforeAdditive
+		}
+		if guard == nil {
+			guard = api.BeforeMutation
+		}
+	}
+	if guard == nil {
+		writeDiagnosticError(w, r, "management writes require a runtime drain guard", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		return nil
+	}
+	release, err := guard(r.Context(), orgID)
+	if err != nil {
+		if errors.Is(err, errManagedDrain) || errors.Is(err, errManagedMaintenance) {
+			writeDiagnosticError(w, r, err.Error(), "MANAGED_DRAIN_REQUIRED", http.StatusConflict)
+		} else {
+			writeDiagnosticError(w, r, "management drain verification is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		}
+		return nil
+	}
+	if release == nil {
+		writeDiagnosticError(w, r, "management drain guard is unavailable", "MANAGED_DRAIN_UNAVAILABLE", http.StatusServiceUnavailable)
+		return nil
+	}
+	return release
 }

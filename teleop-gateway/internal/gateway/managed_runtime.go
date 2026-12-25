@@ -229,7 +229,7 @@ func (m *ManagedRuntime) authorizeRequest(r *http.Request, claims *UserClaims) (
 	var err error
 	if strings.HasPrefix(r.URL.Path, "/api/admin/") {
 		bound, err = m.resolveAdminClaims(r, claims)
-	} else if r.URL.Path == "/api/organizations/context" ||
+	} else if r.URL.Path == "/api/organizations/context" || r.URL.Path == usernamePath ||
 		r.URL.Path == sessionPath || r.URL.Path == sessionPath+"/restore" ||
 		(r.URL.Path == "/api/auth/me" && strings.TrimSpace(r.Header.Get("X-Organization-ID")) == "") {
 		bound, err = m.resolveIdentityClaims(r.Context(), claims)
@@ -240,7 +240,7 @@ func (m *ManagedRuntime) authorizeRequest(r *http.Request, claims *UserClaims) (
 		return fail(err)
 	}
 	*claims = *bound
-	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && (strings.HasPrefix(r.URL.Path, "/api/admin/") ||
+	if (r.Method == http.MethodPost || r.Method == http.MethodDelete) && (r.URL.Path == usernamePath || strings.HasPrefix(r.URL.Path, "/api/admin/") ||
 		(strings.HasPrefix(r.URL.Path, "/api/vehicles/") && strings.HasSuffix(r.URL.Path, "/installation-complete"))) {
 		// BeforeMutation obtains the exclusive lock and the Store rechecks the
 		// administrator inside its transaction; avoid a read-to-write deadlock.

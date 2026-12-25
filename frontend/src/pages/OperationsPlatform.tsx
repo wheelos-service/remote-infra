@@ -1,5 +1,6 @@
 import { Building2, LogIn, ShieldCheck } from 'lucide-react'
 import { DebugSection } from '../features/layout/DebugView'
+import { AccountMenu } from '../components/AccountMenu'
 import { useAuth } from '../app/AuthProvider'
 import { useOperationsNavigation } from '../app/useOperationsNavigation'
 import { OperationsShell } from '../features/layout/OperationsLayout'
@@ -12,7 +13,9 @@ export default function OperationsPlatform() {
   const auth = useAuth()
   const { state: route, update, error } = useOperationsNavigation()
   const organization = auth.organizations.find(org => org.org_id === auth.organizationId)
-  return <OperationsShell busy={auth.controlBusy} adminHref={organization?.can_manage ? '#/admin' : undefined} activeSection={route.page} onChangeSection={page => {
+  const canManage = auth.authorizationContext?.mode === 'managed' &&
+    (auth.authorizationContext.platform_admin || auth.organizations.some(org => org.can_manage))
+  return <OperationsShell busy={auth.controlBusy} adminHref={canManage ? '#/admin' : undefined} activeSection={route.page} onChangeSection={page => {
       if (!auth.controlBusy) update({ page, vehicle: '', driveVehicle: '', view: 'list' })
     }} topBar={
       <div className={auth.accessToken ? 'session signed-in' : 'session'}>
@@ -29,8 +32,7 @@ export default function OperationsPlatform() {
           {organization && <span>{organizationRoleLabels[organization.role]}</span>}
         </div>
         <div className="flex items-center gap-3">
-          <span className="operator-name" title={auth.operator?.Name}>{auth.operator?.Name}</span>
-          {auth.accessToken && <button disabled={auth.controlBusy} onClick={auth.signOut}>退出登录</button>}
+          <AccountMenu />
         </div>
       </>}
       </div>}>

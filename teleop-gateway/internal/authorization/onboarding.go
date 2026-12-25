@@ -56,6 +56,7 @@ type OnboardingOperation struct {
 }
 
 func normalizeOnboarding(r OnboardingRequest) (OnboardingRequest, error) {
+	r.Name = strings.TrimSpace(r.Name)
 	if !validText(r.Name, 200) {
 		return r, ErrInvalidRegistration
 	}
@@ -166,6 +167,11 @@ func createOnboardingInTx(ctx context.Context, tx *sql.Tx, actor, org string, r 
 	if !errors.Is(err, sql.ErrNoRows) {
 		return OnboardingOperation{}, err
 	}
+	if r.Kind == "person" {
+		if err := checkUsername(ctx, tx, r.Name, ""); err != nil {
+			return OnboardingOperation{}, err
+		}
+	}
 	for _, id := range r.VehicleIDs {
 		active, err := activeVehicle(ctx, tx, org, id)
 		if err != nil {
@@ -249,7 +255,7 @@ func (s *Store) ListOnboarding(ctx context.Context, actor, org string) ([]Onboar
 	if !allowed {
 		return nil, ErrNotOrganizationAdmin
 	}
-	rows, err := s.db.QueryContext(ctx, onboardingSelect+` WHERE org_id=$1 ORDER BY created_at DESC LIMIT 100`, org)
+	rows, err := s.db.QueryContext(ctx, onboardingSelect+` WHERE org_id=$1 AND error_code<>'VEHICLE_REMOVED' ORDER BY created_at DESC LIMIT 100`, org)
 	if err != nil {
 		return nil, err
 	}
@@ -358,7 +364,7 @@ func (s *Store) RetryOnboarding(ctx context.Context, actor, org, id string) (Onb
 	if op.ActorUserID != actor || op.Status != "failed" {
 		return op, ErrConflict
 	}
-	if op.ErrorCode == "REGISTRATION_EXPIRED" {
+	if op.ErrorCode == "REGISTRATION_EXPIRED" || op.ErrorCode == "VEHICLE_REMOVED" {
 		return op, ErrConflict
 	}
 	if err := onboardingRoleAllowed(ctx, tx, actor, op.Request); err != nil {

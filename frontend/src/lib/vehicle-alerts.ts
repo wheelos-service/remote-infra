@@ -140,6 +140,7 @@ export interface VehicleTimelineItem {
   kind: 'device' | 'human'
   event: AlertEvent
   operator?: string
+  operatorId?: string
 }
 
 export function vehicleTimeline(data: VehicleData | undefined): VehicleTimelineItem[] {
@@ -154,7 +155,7 @@ export function vehicleTimeline(data: VehicleData | undefined): VehicleTimelineI
     const id = JSON.stringify(['human', ack.event_id, ack.operator_id, ack.acknowledged_at_ms])
     if (seen.has(id)) continue
     seen.add(id)
-    items.push({ id, at: ack.acknowledged_at_ms, kind: 'human', event, operator: ack.operator_id })
+    items.push({ id, at: ack.acknowledged_at_ms, kind: 'human', event, operator: ack.operator_name || ack.operator_id, operatorId: ack.operator_id })
   }
   return items.sort((a, b) => a.at - b.at || a.id.localeCompare(b.id))
 }

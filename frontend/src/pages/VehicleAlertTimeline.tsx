@@ -60,6 +60,9 @@ export default function VehicleAlertTimeline({ data, selectedAlert, query }: Pro
           <time className="text-slate-500">{time(item.at)}</time>
         </div>
         <p className="mt-1 break-words text-xs text-slate-300">{item.kind === 'human' ? `${item.operator} 已知悉；不代表设备恢复或处置完成` : item.event.message}</p>
+        {item.operatorId && item.operatorId !== item.operator && <details className="text-xs text-slate-400">
+          <summary>操作员 ID</summary>{item.operatorId}
+        </details>}
       </li>)}
     </ol>
     {!visible.length && <p className="py-5 text-center text-xs text-slate-500">暂无匹配的时间线记录</p>}

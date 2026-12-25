@@ -86,7 +86,7 @@ export const diagnosticsSchema = z.object({
   ...envelope, type: z.literal('vehicle_data_diagnostics'), store: storeStatistics,
 }).strict()
 const acknowledgement = z.object({
-  event_id: dataIdentifier, operator_id: z.string(), acknowledged_at_ms: timestamp,
+  event_id: dataIdentifier, operator_id: z.string(), operator_name: z.string().optional(), acknowledged_at_ms: timestamp,
 }).strict()
 export const vehicleDataSchema = z.object({
   vehicle_id: dataIdentifier, server_time_ms: timestamp, can_manage: z.boolean(),

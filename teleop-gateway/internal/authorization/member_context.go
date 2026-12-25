@@ -11,12 +11,18 @@ type MemberOrganization struct {
 }
 
 type MemberContext struct {
+	UserID        string               `json:"user_id"`
+	Username      string               `json:"username"`
+	PlatformAdmin bool                 `json:"platform_admin"`
 	Organizations []MemberOrganization `json:"organizations"`
 }
 
 // MemberContext discloses only active memberships, never all tenant records.
 func (s *Store) MemberContext(ctx context.Context, userID string) (MemberContext, error) {
-	result := MemberContext{Organizations: []MemberOrganization{}}
+	result := MemberContext{UserID: userID, Organizations: []MemberOrganization{}}
+	if err := s.db.QueryRowContext(ctx, "SELECT name,platform_admin FROM authz_users WHERE user_id=$1 AND status='active'", userID).Scan(&result.Username, &result.PlatformAdmin); err != nil {
+		return result, err
+	}
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT o.org_id,o.name,
 		COALESCE(substring(p.v2 from 6),''),u.platform_admin OR COALESCE(p.v2='role:org_admin' AND p.v4='all',false),
 		COALESCE(p.v4,'none'),CASE WHEN p.v4='selected' THEN p.v5 ELSE '' END
@@ -52,4 +58,27 @@ func (s *Store) MemberContext(ctx context.Context, userID string) (MemberContext
 		result.Organizations = append(result.Organizations, org)
 	}
 	return result, rows.Err()
+}
+
+// MemberNames resolves only referenced active members of the authorized
+// organization. Historical or external actor IDs remain opaque.
+func (s *Store) MemberNames(ctx context.Context, orgID string, ids []string) (map[string]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT u.user_id,u.name FROM authz_users u
+        JOIN authz_organization_memberships m USING(user_id)
+        JOIN authz_organizations o USING(org_id)
+        WHERE m.org_id=$1 AND u.user_id::text=ANY($2::text[]) AND u.status='active'
+        AND m.status='active' AND o.status='active' AND u.name<>''`, orgID, ids)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	names := make(map[string]string)
+	for rows.Next() {
+		var id, name string
+		if err := rows.Scan(&id, &name); err != nil {
+			return nil, err
+		}
+		names[id] = name
+	}
+	return names, rows.Err()
 }
