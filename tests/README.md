@@ -146,6 +146,8 @@ camera media, physical control, or an external production proxy topology.
 - Vehicle C++ SDK & Apollo Teleop tests live in `apollo-base`:
   - `cd /apollo/data/sdk-kit && bazel test //...`
   - `cd /apollo && bazel test //modules/teleop/... //modules/guardian/... //modules/canbus:canbus_test`
+  - [Front and rear camera checks](../infra/apollo/rectification/README.md#verify-with-synthetic-frames)
+    exercise device routing, overlay alignment, Jetson NVMM and x86 NVENC with synthetic frames.
 
 With a shared `AUTHZ_POSTGRES_TEST_DSN`, use `go test -p 1 ./...` or separate
 databases per package: the managed Gateway instance lock is database-wide,
