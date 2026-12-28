@@ -168,3 +168,12 @@ All required stamped feeds must have a source age below 2,000 ms for two continu
 seconds before driving becomes available. A held image expires at its
 individual source-age deadline. Camera feeds without verified capture stamps
 remain available for observation.
+
+#### Front and rear lens correction
+
+The [Apollo camera patches and calibration guide](../infra/apollo/rectification/README.md)
+cover x86 and Jetson Orin. Correction is optional per center camera and runs
+before encoding. The server update leaves vehicle binaries and calibration
+files unchanged. Four-camera capture can publish three front corridors.
+Each corrected view needs matching pinhole intrinsics at its encoded size.
+The rear feed carries no front projection.

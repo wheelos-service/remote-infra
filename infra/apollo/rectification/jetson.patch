@@ -1,0 +1,861 @@
+diff --git a/.bazelrc.common b/.bazelrc.common
+index 73244fb..847b4d7 100644
+--- a/.bazelrc.common
++++ b/.bazelrc.common
+@@ -85,6 +85,12 @@ build:prof --cxxopt="-DENABLE_PERF=1"
+ # Build Jetson Orin-only targets such as camera_gst.
+ build:jetson_orin --platforms=//tools/platform:jetson_orin_platform
+
++# Jetson Orin Teleop with pitch-linear NVMM rectification before encoding.
++build:jetson_teleop --config=dev
++build:jetson_teleop --@rules_cuda//cuda:enable=true
++build:jetson_teleop --@rules_cuda//cuda:archs=sm_87
++build:jetson_teleop --define=teleop_jetson_rectification=true
++
+ # Build WheelOS with C++ 17 features
+ build:c++17 --cxxopt=-std=c++17
+ build:c++20 --cxxopt=-std=c++20
+diff --git a/MODULE.bazel b/MODULE.bazel
+index 40d2914..6e47e66 100644
+--- a/MODULE.bazel
++++ b/MODULE.bazel
+@@ -40,6 +40,22 @@ use_repo(libtorch_ext, "libtorch_cpu", "libtorch_gpu")
+ gstreamer_ext = use_extension("//third_party/gstreamer:extensions.bzl", "gstreamer")
+ use_repo(gstreamer_ext, "gstreamer")
+
++# Resolved only for the opt-in Jetson camera build.
++new_local_repository = use_repo_rule("@bazel_tools//tools/build_defs/repo:local.bzl", "new_local_repository")
++new_local_repository(
++    name = "jetson_multimedia",
++    path = "/usr/src/jetson_multimedia_api/include",
++    build_file_content = """
++cc_library(
++    name = "nvbufsurface",
++    hdrs = ["nvbufsurface.h"],
++    includes = ["."],
++    linkopts = ["-L/usr/lib/aarch64-linux-gnu/nvidia", "-lnvbufsurface"],
++    visibility = ["//visibility:public"],
++)
++""",
++)
++
+ # use_repo(proj_ext, "proj")
+ use_repo(ffmpeg_ext, "ffmpeg")
+ use_repo(qt_ext, "qt")
+diff --git a/modules/teleop/BUILD b/modules/teleop/BUILD
+index ee94204..7a0db89 100644
+--- a/modules/teleop/BUILD
++++ b/modules/teleop/BUILD
+@@ -204,6 +204,12 @@ cc_library(
+     ],
+ )
+
++config_setting(
++    name = "jetson_rectification",
++    constraint_values = ["@platforms//cpu:aarch64"],
++    define_values = {"teleop_jetson_rectification": "true"},
++)
++
+ # Apollo Hardware & Cyber Adapters
+ cc_library(
+     name = "camera_gst",
+@@ -217,12 +223,20 @@ cc_library(
+     ],
+     includes = ["include"],
+     tags = ["manual"],
++    local_defines = select({
++        ":jetson_rectification": ["EDGE_JETSON_RECTIFICATION"],
++        "//conditions:default": [],
++    }),
+     deps = [
+         ":corridor_capture",
+         ":media",
+         "//cyber/common:log",
++        "//modules/teleop/rectification",
+         "@gstreamer//:gstreamer",
+-    ],
++    ] + select({
++        ":jetson_rectification": ["//modules/teleop/rectification/jetson"],
++        "//conditions:default": [],
++    }),
+ )
+
+ cc_library(
+@@ -473,6 +487,16 @@ cc_test(
+     ],
+ )
+
++cc_test(
++    name = "camera_profile_test",
++    srcs = ["tests/camera_profile_test.cc"],
++    tags = ["manual"],
++    deps = [
++        ":camera_gst",
++        "@com_google_googletest//:gtest_main",
++    ],
++)
++
+ cc_test(
+     name = "camera_gst_test",
+     srcs = ["tests/camera_gst_test.cc"],
+diff --git a/modules/teleop/README.md b/modules/teleop/README.md
+index 7a2ff2d..127eb1f 100644
+--- a/modules/teleop/README.md
++++ b/modules/teleop/README.md
+@@ -605,7 +605,7 @@ null does not replace it with the new path.
+
+ To publish vehicle corridors with captured video, add an optional `corridor`
+ object to `cameras.json`. It must contain `base_height`, `max_distance`,
+-`max_skew_us` and one `cameras` entry per media track. Each camera entry
++`max_skew_us` and one `cameras` entry per front track. Each camera entry
+ contains its exact `track`, non-empty `calibration_id`,
+ `model` (`pinhole` or `fisheye`), row-major 3x3 `intrinsics`, and row-major
+ 4x4 `camera_from_base` rigid transform. Fisheye entries also take a four-value
+@@ -614,7 +614,23 @@ configured output resolution, and the transform maps the vehicle base frame to
+ the camera optical frame. `max_age_ms` is optional (default 200, maximum 500).
+ For a single camera the track must match `camera_track`; three-camera entries
+ must use `camera-left`, `camera-center`, and `camera-right` in that order.
+-Four-camera entries append `camera-rear-center` as the fourth track.
++For four feeds, use those same three entries. An existing fourth
++`camera-rear-center` entry is validated and omitted from publication so
++the rear video cannot displace a front projection.
++
++For lens correction on Jetson Orin build with `--config=jetson_teleop`.
++CUDA remaps the pitch-linear NV12 output of nvvidconv before H.264
++encoding. This requires the Jetson Multimedia API and CUDA toolkit.
++The optional top-level `rectification` array accepts one or two profiles.
++Each entry pairs the exact `track` (`camera-center`, `camera-rear-center`
++or single `camera0`) with its configured `device`, an absolute `calibration`
++YAML path, an optional `first_row` offset (default 0) and a row-major 3×3
++`output_intrinsics` matrix at the encoded resolution. The YAML contains
++`width`, active `height`, a flat 3×3 `K`, `distortion_model` and `D`
++(five coefficients for `plumb_bob`, four for `equidistant` or `fisheye`).
++Use each lens's own calibration. Matching corridor entries must use the
++same output matrix and `pinhole`. Invalid profiles stop capture startup.
++Omitting a profile preserves the device's existing unrectified path.
+
+ Corridor publishing requires an explicit positive `track_width` in the vehicle
+ parameters; it is never inferred from body width. Ackermann vehicles use the
+diff --git a/modules/teleop/include/vehicle_edge/camera_gst_capture.h b/modules/teleop/include/vehicle_edge/camera_gst_capture.h
+index 318e93b..90ab925 100644
+--- a/modules/teleop/include/vehicle_edge/camera_gst_capture.h
++++ b/modules/teleop/include/vehicle_edge/camera_gst_capture.h
+@@ -11,6 +11,7 @@
+ #include <thread>
+ #include <vector>
+
++#include "modules/teleop/rectification/rectification.h"
+ #include "vehicle_edge/camera_gst_adapter.h"
+ #include "vehicle_edge/corridor_capture.h"
+
+@@ -61,6 +62,7 @@ struct CameraCaptureConfig {
+   unsigned output_height = 720;
+   unsigned bitrate_bps = 500000;
+   unsigned keyframe_interval = 30;
++  Rectifications rectifications;
+   std::optional<CorridorCaptureSettings> corridor;
+ };
+
+@@ -87,6 +89,7 @@ class CameraGstCapture {
+   void Run();
+   MediaService &service_;
+   CameraCaptureConfig config_;
++  RectificationMaps rectification_maps_;
+   std::function<void(const CorridorCameraFrame &)> corridor_sink_;
+   std::atomic<bool> stop_{false};
+   std::thread thread_;
+diff --git a/modules/teleop/include/vehicle_edge/corridor_capture.h b/modules/teleop/include/vehicle_edge/corridor_capture.h
+index 13b5055..15ef239 100644
+--- a/modules/teleop/include/vehicle_edge/corridor_capture.h
++++ b/modules/teleop/include/vehicle_edge/corridor_capture.h
+@@ -17,6 +17,9 @@ struct CorridorCameraCalibration {
+   std::array<double, 9> intrinsics{};
+   std::array<double, 4> distortion{};
+   std::array<double, 16> camera_from_base{};
++  // Per-track encoded dimensions override the legacy shared dimensions.
++  unsigned image_width = 0;
++  unsigned image_height = 0;
+ };
+
+ struct CorridorCaptureSettings {
+diff --git a/modules/teleop/rectification/jetson/BUILD.bazel b/modules/teleop/rectification/jetson/BUILD.bazel
+new file mode 100644
+index 0000000..cf2bbeb
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/BUILD.bazel
+@@ -0,0 +1,37 @@
++load("@rules_cc//cc:defs.bzl", "cc_library", "cc_test")
++load("@rules_cuda//cuda:defs.bzl", "cuda_library")
++
++cuda_library(
++    name = "warp",
++    srcs = ["warp.cu"],
++    hdrs = ["warp.h"],
++    tags = ["manual"],
++    deps = ["@cuda//:cuda_runtime"],
++)
++
++cc_library(
++    name = "jetson",
++    srcs = ["jetson.cc"],
++    hdrs = ["jetson.h"],
++    tags = ["manual"],
++    target_compatible_with = ["@platforms//cpu:aarch64"],
++    visibility = ["//modules/teleop:__pkg__"],
++    deps = [
++        ":warp",
++        "//modules/teleop/rectification",
++        "@cuda//:cuda_runtime",
++        "@gstreamer//:gstreamer",
++        "@jetson_multimedia//:nvbufsurface",
++    ],
++)
++
++cc_test(
++    name = "jetson_test",
++    srcs = ["jetson_test.cc"],
++    tags = ["local", "manual"],
++    target_compatible_with = ["@platforms//cpu:aarch64"],
++    deps = [
++        ":jetson",
++        "@com_google_googletest//:gtest_main",
++    ],
++)
+diff --git a/modules/teleop/rectification/jetson/jetson.cc b/modules/teleop/rectification/jetson/jetson.cc
+new file mode 100644
+index 0000000..94e357c
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/jetson.cc
+@@ -0,0 +1,172 @@
++// Copyright 2026 WheelOS. All Rights Reserved.
++// Licensed under the Apache License, Version 2.0.
++#include "modules/teleop/rectification/jetson/jetson.h"
++
++#include <algorithm>
++#include <memory>
++#include <stdexcept>
++
++#include <cuda_egl_interop.h>
++#include <nvbufsurface.h>
++
++#include "modules/teleop/rectification/jetson/warp.h"
++
++namespace vehicle_edge {
++namespace {
++void Check(cudaError_t result) {
++  if (result != cudaSuccess) throw std::runtime_error(cudaGetErrorString(result));
++}
++
++// nvvidconv exposes a batched NvBufSurface descriptor. The actual image stays
++// in NVMM. Release CUDA's view before giving the surface back to GStreamer.
++struct MappedFrame {
++  GstBuffer* buffer;
++  GstMapInfo info = GST_MAP_INFO_INIT;
++  NvBufSurface* surface = nullptr;
++  cudaGraphicsResource_t resource = nullptr;
++  ~MappedFrame() {
++    if (resource) cudaGraphicsUnregisterResource(resource);
++    if (surface) NvBufSurfaceUnMapEglImage(surface, 0);
++    if (info.data) gst_buffer_unmap(buffer, &info);
++  }
++
++  NvBufSurfaceParams& Map(unsigned w, unsigned h, cudaEglFrame* frame) {
++    if (!gst_buffer_is_writable(buffer) ||
++        !gst_buffer_is_all_memory_writable(buffer) ||
++        !gst_buffer_map(buffer, &info, GST_MAP_READWRITE) ||
++        info.size != sizeof(NvBufSurface))
++      throw std::runtime_error("expected a writable NVMM buffer");
++    auto* s = reinterpret_cast<NvBufSurface*>(info.data);
++    if (s->batchSize != 1 || s->numFilled != 1 || !s->surfaceList ||
++        s->memType != NVBUF_MEM_SURFACE_ARRAY)
++      throw std::runtime_error("expected a single Jetson surface");
++    auto& p = s->surfaceList[0];
++    const auto& planes = p.planeParams;
++    if (p.width != w || p.height != h || p.layout != NVBUF_LAYOUT_PITCH ||
++        planes.num_planes != 2 || planes.width[0] != w || planes.height[0] != h ||
++        planes.width[1] != w / 2 || planes.height[1] != h / 2 ||
++        planes.bytesPerPix[0] != 1 || planes.bytesPerPix[1] != 2 ||
++        planes.pitch[0] < w || planes.pitch[1] < w)
++      throw std::runtime_error("unexpected pitch-linear NV12 geometry");
++    if (NvBufSurfaceMapEglImage(s, 0) != 0)
++      throw std::runtime_error("cannot map NVMM EGL image");
++    surface = s;
++    Check(cudaGraphicsEGLRegisterImage(&resource, p.mappedAddr.eglImage,
++                                       cudaGraphicsRegisterFlagsNone));
++    Check(cudaGraphicsResourceGetMappedEglFrame(frame, resource, 0, 0));
++    if (frame->frameType != cudaEglFrameTypePitch || frame->planeCount != 2 ||
++        !frame->frame.pPitch[0].ptr || !frame->frame.pPitch[1].ptr)
++      throw std::runtime_error("unexpected CUDA EGL frame");
++    return p;
++  }
++};
++
++struct Rectifier {
++  unsigned w, h;
++  float2* map = nullptr;
++  unsigned char* scratch = nullptr;
++  cudaStream_t stream = nullptr;
++  bool failed = false;
++
++  ~Rectifier() {
++    if (stream) cudaStreamDestroy(stream);
++    if (scratch) cudaFree(scratch);
++    if (map) cudaFree(map);
++  }
++
++  void Init(const RectificationCamera& camera, const SamplingMap& samples) {
++    w = camera.output_width;
++    h = camera.output_height;
++    if (!w || !h || ((w | h) & 1u) || !camera.width || !camera.height ||
++        samples.size() != size_t(w) * h)
++      throw std::invalid_argument("invalid NV12 rectification dimensions");
++    // The VIC has already resized the original capture to the encoder size.
++    // Convert the calibrated sensor coordinates with pixel-center alignment.
++    std::vector<float2> scaled;
++    scaled.reserve(samples.size());
++    for (const auto& sample : samples) {
++      if (sample[0] < 0 || sample[1] < 0) {
++        scaled.push_back({-1, -1});
++      } else {
++        scaled.push_back({
++            std::clamp((sample[0] + .5f) * w / camera.width - .5f, 0.f, w - 1.f),
++            std::clamp((sample[1] + .5f) * h / camera.height - .5f, 0.f, h - 1.f)});
++      }
++    }
++    Check(cudaStreamCreateWithFlags(&stream, cudaStreamNonBlocking));
++    Check(cudaMalloc(&scratch, size_t(w) * h * 3 / 2));
++    Check(cudaMalloc(&map, scaled.size() * sizeof(float2)));
++    Check(cudaMemcpyAsync(map, scaled.data(), scaled.size() * sizeof(float2),
++                          cudaMemcpyHostToDevice, stream));
++    Check(cudaStreamSynchronize(stream));
++  }
++
++  void Apply(GstBuffer* buffer) {
++    MappedFrame mapped{buffer};
++    cudaEglFrame frame{};
++    const auto& params = mapped.Map(w, h, &frame);
++    const auto format = params.colorFormat;
++    const bool full = format == NVBUF_COLOR_FORMAT_NV12_ER ||
++                      format == NVBUF_COLOR_FORMAT_NV12_709_ER;
++    if (!full && format != NVBUF_COLOR_FORMAT_NV12 &&
++        format != NVBUF_COLOR_FORMAT_NV12_709 &&
++        format != NVBUF_COLOR_FORMAT_NV12_2020)
++      throw std::runtime_error("expected an NV12 surface");
++    auto* y = static_cast<unsigned char*>(frame.frame.pPitch[0].ptr);
++    auto* uv = static_cast<unsigned char*>(frame.frame.pPitch[1].ptr);
++    // NvBufSurface reports byte strides for both planes, including UV pairs.
++    const auto* pitch = params.planeParams.pitch;
++    Check(WarpNv12(y, pitch[0], uv, pitch[1], w, h, full ? 0 : 16, map,
++                   scratch, stream));
++    auto status = cudaMemcpy2DAsync(y, pitch[0], scratch, w, w, h,
++                                    cudaMemcpyDeviceToDevice, stream);
++    if (status == cudaSuccess)
++      status = cudaMemcpy2DAsync(uv, pitch[1], scratch + w * h, w, w, h / 2,
++                                 cudaMemcpyDeviceToDevice, stream);
++    Check(cudaStreamSynchronize(stream));
++    Check(status);
++  }
++};
++
++GstPadProbeReturn Rectify(GstPad* pad, GstPadProbeInfo* info, gpointer data) {
++  auto& state = *static_cast<Rectifier*>(data);
++  if (state.failed) return GST_PAD_PROBE_DROP;
++  try {
++    if (!(GST_PAD_PROBE_INFO_TYPE(info) & GST_PAD_PROBE_TYPE_BUFFER))
++      throw std::runtime_error("unexpected NVMM buffer list");
++    state.Apply(GST_PAD_PROBE_INFO_BUFFER(info));
++    return GST_PAD_PROBE_OK;
++  } catch (const std::exception& error) {
++    state.failed = true;
++    // The existing bus-error handler closes and retries this branch. Never
++    // send an uncorrected frame under a rectified corridor calibration.
++    auto* element = gst_pad_get_parent_element(pad);
++    if (element) {
++      GST_ELEMENT_ERROR(element, STREAM, FAILED,
++                        ("camera rectification failed: %s", error.what()), (nullptr));
++      gst_object_unref(element);
++    }
++    return GST_PAD_PROBE_DROP;
++  }
++}
++}  // namespace
++
++void InstallJetsonRectification(GstElement* pipeline,
++                                const RectificationCamera& camera,
++                                const SamplingMap& map) {
++  auto* converter = gst_bin_get_by_name(GST_BIN(pipeline), "teleop_rectify");
++  if (!converter) throw std::runtime_error("missing rectification converter");
++  auto* pad = gst_element_get_static_pad(converter, "src");
++  gst_object_unref(converter);
++  if (!pad) throw std::runtime_error("missing rectification pad");
++  std::unique_ptr<GstPad, decltype(&gst_object_unref)> ref(pad, gst_object_unref);
++  auto state = std::make_unique<Rectifier>();
++  state->Init(camera, map);
++  const auto flags = GstPadProbeType(GST_PAD_PROBE_TYPE_BUFFER |
++                                     GST_PAD_PROBE_TYPE_BUFFER_LIST);
++  if (!gst_pad_add_probe(pad, flags, Rectify, state.get(),
++                         [](gpointer p) { delete static_cast<Rectifier*>(p); }))
++    throw std::runtime_error("cannot install camera rectification");
++  state.release();
++}
++}  // namespace vehicle_edge
+diff --git a/modules/teleop/rectification/jetson/jetson.h b/modules/teleop/rectification/jetson/jetson.h
+new file mode 100644
+index 0000000..3cabdb0
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/jetson.h
+@@ -0,0 +1,16 @@
++// Copyright 2026 WheelOS. All Rights Reserved.
++// Licensed under the Apache License, Version 2.0.
++#pragma once
++
++#include <gst/gst.h>
++
++#include "modules/teleop/rectification/rectification.h"
++
++namespace vehicle_edge {
++
++// Install before PLAYING. The conversion pad owns all per-stream CUDA state.
++void InstallJetsonRectification(GstElement* pipeline,
++                                const RectificationCamera& camera,
++                                const SamplingMap& map);
++
++}  // namespace vehicle_edge
+diff --git a/modules/teleop/rectification/jetson/jetson_test.cc b/modules/teleop/rectification/jetson/jetson_test.cc
+new file mode 100644
+index 0000000..535f02c
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/jetson_test.cc
+@@ -0,0 +1,183 @@
++// Copyright 2026 WheelOS. All Rights Reserved.
++// Licensed under the Apache License, Version 2.0.
++#include "modules/teleop/rectification/jetson/jetson.h"
++
++#include <cmath>
++#include <fstream>
++#include <memory>
++#include <stdexcept>
++#include <vector>
++
++#include <gst/app/gstappsink.h>
++#include <gst/app/gstappsrc.h>
++#include <gtest/gtest.h>
++
++namespace vehicle_edge {
++namespace {
++constexpr unsigned w = 160, h = 120;
++constexpr GstClockTime pts = 120 * GST_MSECOND;
++const RectificationCamera camera{"camera-rear-center", "/dev/video3",
++                                  2 * w, 2 * h, w, h};
++
++// Shift by whole NV12 blocks in the resized image, but supply the map in
++// sensor coordinates. The NVMM test surface has a larger pitch than width.
++SamplingMap Shift(int dx, int dy) {
++  SamplingMap map(w * h, {-1, -1});
++  for (int y = 0; y < int(h); ++y) {
++    for (int x = 0; x < int(w); ++x) {
++      if (x + dx >= 0 && x + dx < int(w) && y + dy >= 0 && y + dy < int(h))
++        map[y * w + x] = {2.f * (x + dx) + .5f, 2.f * (y + dy) + .5f};
++    }
++  }
++  return map;
++}
++
++struct Pipeline {
++  GstElement* bin = nullptr;
++  GstElement* src = nullptr;
++  GstElement* sink = nullptr;
++
++  ~Pipeline() {
++    if (bin) gst_element_set_state(bin, GST_STATE_NULL);
++    if (sink) gst_object_unref(sink);
++    if (src) gst_object_unref(src);
++    if (bin) gst_object_unref(bin);
++  }
++};
++
++void RunPipeline(const SamplingMap* map, bool encode,
++                 std::vector<unsigned char>* out, bool wrong_size = false) {
++  gst_init(nullptr, nullptr);
++  std::string desc =
++      "appsrc name=src format=time ! "
++      "video/x-raw,format=UYVY,width=320,height=240,framerate=10/1 ! "
++      "nvvidconv ! video/x-raw(memory:NVMM),format=UYVY ! "
++      "nvvidconv name=teleop_rectify bl-output=false ! "
++      "video/x-raw(memory:NVMM),format=NV12,width=160,height=120 ! ";
++  desc += encode ? "videorate drop-only=true skip-to-first=true max-rate=10 ! "
++                   "nvv4l2h264enc bitrate=500000 insert-sps-pps=true ! "
++                   "h264parse ! video/x-h264,stream-format=byte-stream,alignment=au ! "
++                 : "nvvidconv ! video/x-raw,format=NV12 ! ";
++  desc += "appsink name=sink sync=false";
++  Pipeline pipe;
++  GError* error = nullptr;
++  pipe.bin = gst_parse_launch(desc.c_str(), &error);
++  ASSERT_FALSE(error) << error->message;
++  ASSERT_TRUE(pipe.bin);
++  pipe.src = gst_bin_get_by_name(GST_BIN(pipe.bin), "src");
++  pipe.sink = gst_bin_get_by_name(GST_BIN(pipe.bin), "sink");
++  ASSERT_TRUE(pipe.src && pipe.sink);
++  if (map) {
++    auto c = camera;
++    if (wrong_size) std::swap(c.output_width, c.output_height);
++    InstallJetsonRectification(pipe.bin, c, *map);
++  }
++  ASSERT_NE(GST_STATE_CHANGE_FAILURE,
++            gst_element_set_state(pipe.bin, GST_STATE_PLAYING));
++  std::vector<unsigned char> pixels(2 * w * 2 * h * 2);
++  for (unsigned y = 0; y < h * 2; ++y) {
++    for (unsigned x = 0; x < w; ++x) {
++      auto* pair = pixels.data() + (y * w + x) * 4;
++      pair[0] = 48 + x;
++      pair[1] = 32 + (x + y / 2) % 160;
++      pair[2] = 200 - y / 2;
++      pair[3] = pair[1];
++    }
++  }
++  auto* buffer = gst_buffer_new_allocate(nullptr, pixels.size(), nullptr);
++  gst_buffer_fill(buffer, 0, pixels.data(), pixels.size());
++  GST_BUFFER_PTS(buffer) = pts;
++  GST_BUFFER_DURATION(buffer) = 100 * GST_MSECOND;
++  ASSERT_EQ(GST_FLOW_OK, gst_app_src_push_buffer(GST_APP_SRC(pipe.src), buffer));
++  gst_app_src_end_of_stream(GST_APP_SRC(pipe.src));
++  std::unique_ptr<GstSample, decltype(&gst_sample_unref)> sample(
++      gst_app_sink_try_pull_sample(GST_APP_SINK(pipe.sink), 5 * GST_SECOND),
++      gst_sample_unref);
++  if (wrong_size || !sample) {
++    auto* bus = gst_element_get_bus(pipe.bin);
++    auto* msg = gst_bus_timed_pop_filtered(bus, GST_SECOND, GST_MESSAGE_ERROR);
++    gst_object_unref(bus);
++    ASSERT_TRUE(msg);
++    gst_message_parse_error(msg, &error, nullptr);
++    gst_message_unref(msg);
++    const std::string message = error->message;
++    g_error_free(error);
++    ASSERT_TRUE(wrong_size) << message;
++    EXPECT_NE(std::string::npos, message.find("rectification failed"));
++    EXPECT_FALSE(sample);
++    return;
++  }
++  auto* result = gst_sample_get_buffer(sample.get());
++  ASSERT_TRUE(result);
++  EXPECT_EQ(pts, GST_BUFFER_PTS(result));
++  out->resize(gst_buffer_get_size(result));
++  ASSERT_EQ(out->size(), gst_buffer_extract(result, 0, out->data(), out->size()));
++}
++
++TEST(JetsonRectification, RemapsLumaAndChromaWithPaddingAndBlackBorders) {
++  const auto map = Shift(8, 4);
++  std::vector<unsigned char> original, warped;
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(nullptr, false, &original));
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(&map, false, &warped));
++  ASSERT_EQ(w * h * 3 / 2, original.size());
++  ASSERT_EQ(original.size(), warped.size());
++  for (unsigned y = 0; y < h; ++y)
++    for (unsigned x = 0; x < w; ++x) {
++      const auto expected = y + 4 < h && x + 8 < w
++                                ? original[(y + 4) * w + x + 8]
++                                : 16;
++      ASSERT_EQ(expected, warped[y * w + x]) << x << "," << y;
++    }
++  for (unsigned y = 0; y < h / 2; ++y)
++    for (unsigned x = 0; x < w; ++x) {
++      const auto expected = y + 2 < h / 2 && x + 8 < w
++                                ? original[(h + y + 2) * w + x + 8]
++                                : 128;
++      ASSERT_EQ(expected, warped[(h + y) * w + x]) << x << "," << y;
++    }
++}
++
++TEST(JetsonRectification, FisheyeCalibrationMapsFractionalPixelsAfterScaling) {
++  const auto path = testing::TempDir() + "jetson-rear.yaml";
++  {
++    std::ofstream file(path);
++    ASSERT_TRUE(file.good());
++    file << "width: 320\nheight: 240\ndistortion_model: equidistant\n"
++            "K: [160,0,160.5,0,160,120.5,0,0,1]\nD: [0,0,0,0]\n";
++  }
++  const RectificationSettings rear{camera, path, 0, {80,0,80,0,80,60,0,0,1}};
++  const auto maps = LoadRectificationMaps({{camera.device, rear}});
++  std::vector<unsigned char> original, warped;
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(nullptr, false, &original));
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(&maps.at(camera.device), false, &warped));
++  ASSERT_EQ(w * h * 3 / 2, original.size());
++  ASSERT_EQ(original.size(), warped.size());
++  // An ideal equidistant lens maps radius r to atan(r). Interpolate the
++  // uncorrected NVMM output independently, including abrupt luma edges.
++  for (int y = 0; y < int(h); ++y) {
++    for (int x = 0; x < int(w); ++x) {
++      const double r = std::hypot(x - 80., y - 60.) / 80.;
++      const double scale = r ? std::atan(r) / r : 1.;
++      const double sx = 80 + (x - 80) * scale, sy = 60 + (y - 60) * scale;
++      const int ix = int(sx), iy = int(sy);
++      const auto row = [&](int j) {
++        const auto* a = original.data() + w * j + ix;
++        return a[0] + (a[1] - a[0]) * (sx - ix);
++      };
++      const auto expected = row(iy) + (row(iy + 1) - row(iy)) * (sy - iy);
++      ASSERT_NEAR(expected, warped[y * w + x], 0.55) << x << "," << y;
++    }
++  }
++}
++
++TEST(JetsonRectification, PreservesPtsThroughNvencAndDropsMismatchedFrames) {
++  const auto map = Shift(-4, 0);
++  std::vector<unsigned char> encoded;
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(&map, true, &encoded));
++  EXPECT_GT(encoded.size(), 20u);
++  encoded.clear();
++  ASSERT_NO_FATAL_FAILURE(RunPipeline(&map, false, &encoded, true));
++  EXPECT_TRUE(encoded.empty());
++}
++}  // namespace
++}  // namespace vehicle_edge
+diff --git a/modules/teleop/rectification/jetson/warp.cu b/modules/teleop/rectification/jetson/warp.cu
+new file mode 100644
+index 0000000..d7f63f2
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/warp.cu
+@@ -0,0 +1,70 @@
++// Copyright 2026 WheelOS. All Rights Reserved.
++// Licensed under the Apache License, Version 2.0.
++#include "modules/teleop/rectification/jetson/warp.h"
++
++namespace vehicle_edge {
++namespace {
++__device__ float Sample(const unsigned char* src, unsigned pitch, int width,
++                        int height, float x, float y, int step) {
++  x = fminf(fmaxf(x, 0.f), width - 1.f);
++  y = fminf(fmaxf(y, 0.f), height - 1.f);
++  const int x0 = int(x), x1 = min(x0 + 1, width - 1);
++  const int y0 = int(y), y1 = min(y0 + 1, height - 1);
++  const auto* a = src + y0 * pitch;
++  const auto* b = src + y1 * pitch;
++  const float tx = x - x0;
++  const float top = a[x0 * step] * (1.f - tx) + a[x1 * step] * tx;
++  const float bottom = b[x0 * step] * (1.f - tx) + b[x1 * step] * tx;
++  return top + (bottom - top) * (y - y0);
++}
++
++// One thread owns a 2x2 luma block and its interleaved chroma pair. Sample
++// into a separate surface so no thread can overwrite another thread's input.
++__global__ void Warp(const unsigned char* y, unsigned y_pitch,
++                     const unsigned char* uv, unsigned uv_pitch,
++                     unsigned w, unsigned h, unsigned char black,
++                     const float2* map, unsigned char* output) {
++  const unsigned x0 = 2 * (blockIdx.x * blockDim.x + threadIdx.x);
++  const unsigned y0 = 2 * (blockIdx.y * blockDim.y + threadIdx.y);
++  if (x0 >= w || y0 >= h) return;
++  float sx = 0, sy = 0;
++  int count = 0;
++  for (unsigned dy = 0; dy < 2; ++dy) {
++    for (unsigned dx = 0; dx < 2; ++dx) {
++      const unsigned i = (y0 + dy) * w + x0 + dx;
++      const float2 p = map[i];
++      if (p.x < 0 || p.y < 0) {
++        output[i] = black;
++        continue;
++      }
++      output[i] = Sample(y, y_pitch, w, h, p.x, p.y, 1) + .5f;
++      sx += p.x;
++      sy += p.y;
++      ++count;
++    }
++  }
++  auto* dst = output + (h + y0 / 2) * w + x0;
++  if (count == 0) {
++    dst[0] = dst[1] = 128;
++    return;
++  }
++  // Convert the mapped block center to chroma-plane pixel centers.
++  const float cx = (sx / count - .5f) * .5f;
++  const float cy = (sy / count - .5f) * .5f;
++  for (int i = 0; i < 2; ++i) {
++    const float c = Sample(uv + i, uv_pitch, w / 2, h / 2, cx, cy, 2);
++    dst[i] = 128.f + (c - 128.f) * (.25f * count) + .5f;
++  }
++}
++}  // namespace
++
++cudaError_t WarpNv12(const unsigned char* y, unsigned y_pitch,
++                     const unsigned char* uv, unsigned uv_pitch,
++                     unsigned width, unsigned height, unsigned char black,
++                     const float2* map, unsigned char* output,
++                     cudaStream_t stream) {
++  Warp<<<dim3((width + 31) / 32, (height + 15) / 16), dim3(16, 8), 0, stream>>>(
++      y, y_pitch, uv, uv_pitch, width, height, black, map, output);
++  return cudaGetLastError();
++}
++}  // namespace vehicle_edge
+diff --git a/modules/teleop/rectification/jetson/warp.h b/modules/teleop/rectification/jetson/warp.h
+new file mode 100644
+index 0000000..bb135c4
+--- /dev/null
++++ b/modules/teleop/rectification/jetson/warp.h
+@@ -0,0 +1,15 @@
++// Copyright 2026 WheelOS. All Rights Reserved.
++// Licensed under the Apache License, Version 2.0.
++#pragma once
++
++#include <cuda_runtime.h>
++
++namespace vehicle_edge {
++
++cudaError_t WarpNv12(const unsigned char* y, unsigned y_pitch,
++                     const unsigned char* uv, unsigned uv_pitch,
++                     unsigned width, unsigned height, unsigned char black,
++                     const float2* map, unsigned char* output,
++                     cudaStream_t stream);
++
++}  // namespace vehicle_edge
+diff --git a/modules/teleop/src/camera_gst/camera_gst_capture.cc b/modules/teleop/src/camera_gst/camera_gst_capture.cc
+index 68c1e60..7d3fd14 100644
+--- a/modules/teleop/src/camera_gst/camera_gst_capture.cc
++++ b/modules/teleop/src/camera_gst/camera_gst_capture.cc
+@@ -17,6 +17,9 @@
+ #include <gst/app/gstappsink.h>
+
+ #include "cyber/common/log.h"
++#ifdef EDGE_JETSON_RECTIFICATION
++#include "modules/teleop/rectification/jetson/jetson.h"
++#endif
+
+ namespace vehicle_edge {
+ namespace {
+@@ -192,7 +195,9 @@ struct Branch {
+     received = false;
+     has_sample = false;
+   }
+-  void Open(const std::string &description) {
++  void Open(const CameraCaptureConfig &config, unsigned index,
++            const RectificationMaps &maps) {
++    const auto description = CameraCapturePipeline(config, index);
+     GError *error = nullptr;
+     pipeline = gst_parse_launch(description.c_str(), &error);
+     if (error) {
+@@ -202,6 +207,13 @@ struct Branch {
+     }
+     if (!pipeline || !GST_IS_BIN(pipeline))
+       throw std::runtime_error("camera pipeline construction failed");
++#ifdef EDGE_JETSON_RECTIFICATION
++    const auto &device = config.cameras.at(index).device;
++    const auto profile = config.rectifications.find(device);
++    if (profile != config.rectifications.end())
++      InstallJetsonRectification(pipeline, profile->second.camera,
++                                  maps.at(device));
++#endif
+     sink = gst_bin_get_by_name(GST_BIN(pipeline), "teleop_sink");
+     encoder = gst_bin_get_by_name(GST_BIN(pipeline), "teleop_encoder");
+     bus = gst_element_get_bus(pipeline);
+@@ -254,7 +266,7 @@ CameraCaptureConfig ParseCameraCaptureConfig(
+       "cameras",      "devices",       "width",      "height",
+       "fps",
+       "output_width", "output_height", "bitrate_bps", "keyframe_interval",
+-      "corridor"};
++      "corridor", "rectification"};
+   for (const auto &name : value.getMemberNames()) {
+     if (!allowed.count(name))
+       throw std::invalid_argument("unknown camera capture setting");
+@@ -364,9 +376,30 @@ CameraCaptureConfig ParseCameraCaptureConfig(
+   }
+
+   if (value.isMember("corridor")) {
++    auto overlay_tracks = tracks;
++    const auto &overlay = value["corridor"];
++    if (camera_count == 4 && overlay.isObject() &&
++        overlay["cameras"].size() == 3)
++      overlay_tracks.pop_back();
+     result.corridor = ParseCorridorSettings(
+-        value["corridor"], result.output_width, result.output_height, tracks);
++        overlay, result.output_width, result.output_height, overlay_tracks);
++    for (unsigned i = 0; i < overlay_tracks.size(); ++i) {
++      result.corridor->cameras[i].image_width = result.cameras[i].output_width;
++      result.corridor->cameras[i].image_height = result.cameras[i].output_height;
++    }
++  }
++  if (value.isMember("rectification")) {
++    std::vector<RectificationCamera> cameras;
++    for (const auto &c : result.cameras)
++      cameras.push_back({c.track, c.device, c.width, c.height, c.output_width,
++                         c.output_height});
++    result.rectifications = ParseRectifications(
++        value["rectification"], cameras, result.corridor, false);
+   }
++  // Accept and validate older four-entry configurations, but reserve the
++  // three slots in CorridorIngress for the dashboard's front projections.
++  if (result.corridor && result.corridor->cameras.size() == 4)
++    result.corridor->cameras.pop_back();
+   return result;
+ }
+
+@@ -385,8 +418,10 @@ std::string CameraCapturePipeline(const CameraCaptureConfig &config,
+            << camera.width << ",height=" << camera.height
+            << ",framerate=" << camera.fps
+            << "/1 ! queue leaky=downstream max-size-buffers=1"
+-           << " max-size-bytes=0 max-size-time=0 ! nvvidconv ! "
+-           << "video/x-raw(memory:NVMM),format=NV12,width="
++           << " max-size-bytes=0 max-size-time=0 ! nvvidconv";
++  if (config.rectifications.count(camera.device))
++    pipeline << " name=teleop_rectify bl-output=false";
++  pipeline << " ! video/x-raw(memory:NVMM),format=NV12,width="
+            << camera.output_width << ",height=" << camera.output_height
+            << " ! videorate drop-only=true skip-to-first=true max-rate="
+            << camera.fps
+@@ -430,6 +465,13 @@ CameraGstCapture::CameraGstCapture(
+         "camera capture requires one, three, or four devices");
+   for (unsigned i = 0; i < config_.cameras.size(); ++i)
+     (void)CameraCapturePipeline(config_, i);
++  if (!config_.rectifications.empty()) {
++#ifdef EDGE_JETSON_RECTIFICATION
++    rectification_maps_ = LoadRectificationMaps(config_.rectifications);
++#else
++    throw std::invalid_argument("rectification requires --config=jetson_teleop");
++#endif
++  }
+   thread_ = std::thread([this] { Run(); });
+ }
+
+@@ -507,7 +549,7 @@ void CameraGstCapture::Run() {
+         }
+         try {
+           if (!branch.pipeline) {
+-            branch.Open(CameraCapturePipeline(config_, i));
++            branch.Open(config_, i, rectification_maps_);
+             window_start = std::chrono::steady_clock::now();
+             bytes = frames = updates = 0;
+             branch.last_sample = now;
+diff --git a/modules/teleop/src/cyber/corridor_runtime.cc b/modules/teleop/src/cyber/corridor_runtime.cc
+index 92ce14f..1d60842 100644
+--- a/modules/teleop/src/cyber/corridor_runtime.cc
++++ b/modules/teleop/src/cyber/corridor_runtime.cc
+@@ -172,8 +172,10 @@ CorridorRuntime::CorridorRuntime(const apollo::common::VehicleParam& vehicle,
+     auto camera = std::make_unique<Camera>();
+     camera->track = calibration.track;
+     camera->calibration_id = calibration.calibration_id;
+-    camera->model = MakeCameraModel(calibration, settings_.image_width,
+-                                    settings_.image_height);
++    camera->model = MakeCameraModel(
++        calibration,
++        calibration.image_width ? calibration.image_width : settings_.image_width,
++        calibration.image_height ? calibration.image_height : settings_.image_height);
+     camera->camera_from_base = CameraFromBase(calibration);
+     cameras_.push_back(std::move(camera));
+   }
+diff --git a/modules/teleop/tests/corridor_runtime_test.cc b/modules/teleop/tests/corridor_runtime_test.cc
+index 0d0c61e..3c8b983 100644
+--- a/modules/teleop/tests/corridor_runtime_test.cc
++++ b/modules/teleop/tests/corridor_runtime_test.cc
+@@ -58,8 +58,13 @@ CorridorCaptureSettings Settings() {
+ TEST(CorridorRuntimeTest, PublishesChassisTrajectoryToSink) {
+   Json::Value published;
+   bool sink_called = false;
++  auto settings = Settings();
++  settings.image_width = 1280;
++  settings.image_height = 720;
++  settings.cameras[0].image_width = 640;
++  settings.cameras[0].image_height = 480;
+   CorridorRuntime runtime(
+-      Vehicle(), Settings(),
++      Vehicle(), settings,
+       [&published, &sink_called](const std::string&, const Json::Value& body,
+                                  SteadyTime) {
+         published = body;
