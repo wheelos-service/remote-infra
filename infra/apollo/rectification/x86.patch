@@ -1,0 +1,600 @@
+diff --git a/modules/teleop/BUILD b/modules/teleop/BUILD
+index 742fb53..7a03f5a 100644
+--- a/modules/teleop/BUILD
++++ b/modules/teleop/BUILD
+@@ -243,15 +243,14 @@ cc_library(
+     deps = [
+         ":corridor_capture",
+         ":media",
++        "//modules/teleop/rectification",
+         "@gstreamer//:gstreamer",
+     ] + select({
+         ":desktop_capture": [
+             ":desktop_warp",
+             "//modules/drivers/camera/backend:v4l2_device",
+-            "//modules/common/vision/camera:camera",
+             "//third_party/can_card_library/hermes_can:adv_trigger",
+             "//third_party/nvcodec:nvencode",
+-            "@com_github_jbeder_yaml_cpp//:yaml-cpp",
+         ],
+         "//conditions:default": [],
+     }),
+@@ -505,6 +504,17 @@ cc_test(
+     ],
+ )
+
++cc_test(
++    name = "camera_profile_test",
++    srcs = ["tests/camera_profile_test.cc"],
++    local_defines = ["TEST_X86_CAMERA"],
++    tags = ["manual"],
++    deps = [
++        ":camera_gst",
++        "@com_google_googletest//:gtest_main",
++    ],
++)
++
+ cc_test(
+     name = "camera_gst_test",
+     srcs = ["tests/camera_gst_test.cc"],
+diff --git a/modules/teleop/README.md b/modules/teleop/README.md
+index 8e9e7cb..520e01f 100644
+--- a/modules/teleop/README.md
++++ b/modules/teleop/README.md
+@@ -248,7 +248,7 @@ remain in the separate credentials file.
+ | `camera_source` | `h264_annexb` | Enabled media requires `simulation` or `h264_annexb`; no implicit simulation. H264 ingress alone does not open hardware. |
+ | `camera_capture_config` | `/etc/teleop/cameras.json` | Prepared camera configuration path; absolute, <=4096 bytes, without CR/LF/tab. Null disables built-in capture. The file is only loaded when media is enabled and the source is `h264_annexb`; that mode requires `--define=teleop_camera_gst=true`. Disabled media and simulation do not open cameras. |
+ | `camera_track` | `camera0` | Video track identifier: 1..64 ASCII characters, first alphanumeric, remaining alphanumeric or `_`, `.`, `-`. |
+-| `camera_layout` | `three` | `single` or `three`; three requires enabled simulation/H264 media. |
++| `camera_layout` | `three` | `single`, `three` or `four`. Multi-camera layouts require enabled simulation/H264 media. |
+ | `control_mode` | `disabled` | `disabled`, `cyber`. Enabled control requires media; local-simulation authentication forbids Cyber control. |
+ | `control_channel` | `/apollo/teleop/control` | Non-empty channel; Cyber control requires exactly this default channel. |
+ | `data_store_path` | `/var/lib/teleop/data/data.sqlite3` | Enrollment defaults to SQLite/DataService. Explicit null disables it; custom absolute database paths are preserved. The private parent directory must belong to the runtime account with mode `0700`. |
+@@ -514,7 +514,7 @@ null does not replace it with the new path.
+
+ To publish vehicle corridors with captured video, add an optional `corridor`
+ object to `cameras.json`. It must contain `base_height`, `max_distance`,
+-`max_skew_us` and one `cameras` entry per media track. Each camera entry
++`max_skew_us` and one `cameras` entry per front track. Each camera entry
+ contains its exact `track`, non-empty `calibration_id`,
+ `model` (`pinhole` or `fisheye`), row-major 3x3 `intrinsics`, and row-major
+ 4x4 `camera_from_base` rigid transform. Fisheye entries also take a four-value
+@@ -523,6 +523,9 @@ configured output resolution, and the transform maps the vehicle base frame to
+ the camera optical frame. `max_age_ms` is optional (default 200, maximum 500).
+ For a single camera the track must match `camera_track`; three-camera entries
+ must use `camera-left`, `camera-center`, and `camera-right` in that order.
++For four feeds, use those same three entries. An existing fourth
++`camera-rear-center` entry is validated and omitted from publication so
++the rear video cannot displace a front projection.
+
+ Corridor publishing requires an explicit positive `track_width` in the vehicle
+ parameters; it is never inferred from body width. Ackermann vehicles use the
+@@ -587,10 +590,24 @@ and [Origin CA](https://developers.cloudflare.com/ssl/origin-configuration/origi
+
+ Build with `bazel build --config=hongqi_teleop -c opt //modules/teleop:libteleop_component.so` on x86 Linux with the CUDA toolkit and NVIDIA encode driver. Existing profiles without `backend` select the Jetson GStreamer path. Use `conf/hongqi.cameras.json` for the x86 backend. Direct inputs use the existing Apollo V4L2 mmap driver. CUDA remaps/scales into an NV12 surface on the selected GPU and desktop NVENC reads that surface directly.
+
+-The devices array assigns tracks in left, center, right order (or a single track). Reordering devices also moves rectification with /dev/video1. Other devices can occupy any slot and always use the scaled, unrectified view. Remove the rectification object for an unrectified profile. A configured rectification requires video1 to be present. The calibration file is loaded at startup. It accepts a 3x3 K and either plumb_bob with five coefficients or equidistant/fisheye with four. Output intrinsics specify the virtual pinhole camera at the encoded size. A configured front corridor overlay must use the same output pinhole intrinsics.
++The devices array assigns tracks in left, center, right, optional rear-center
++order, or a single track. Legacy `rectification` objects still select
++`/dev/video1` by device even when reordered. For a four-camera installation
++use `camera_layout` set to `four` and an SDK supporting all four streams.
++
++The optional top-level `rectification` array accepts one or two profiles.
++Each entry pairs the exact `track` (`camera-center`, `camera-rear-center`
++or single `camera0`) with its configured `device`, an absolute `calibration`
++YAML path, an optional `first_row` offset (default 0) and a row-major 3×3
++`output_intrinsics` matrix at the encoded resolution. The YAML contains
++`width`, active `height`, a flat 3×3 `K`, `distortion_model` and `D`
++(five coefficients for `plumb_bob`, four for `equidistant` or `fisheye`).
++Use each lens's own calibration. Matching corridor entries must use the
++same output matrix and `pinhole`. Invalid profiles stop capture startup.
++Omitting a profile preserves the device's existing unrectified path.
+
+ The supplied front profile selects the 6 mm calibration, uses capture rows 2–1081 (video1 has two non-image rows at each end), and initially scales its pinhole intrinsics to 720p. Confirm the lens, active row offset and useful field of view with a parked visual target before relying on remote scene geometry.
+
+ Direct capture enables the FPGA internal trigger after STREAMON using the same adv_trigger API as trigger.sh. Capture and trigger ownership follows media demand. Use `"trigger": "gps"` only when the board reports valid external timing. When another camera DAG owns a device, add e.g. `"image_channels": {"/dev/video2": "/apollo/sensor/camera/camera_rightforward/image"}` to the teleop camera JSON. That device uses the latest native YUYV or RGB8 Cyber Image and its existing capture owner supplies timing. For internal PPS, set that owner's matching camera config to adv_trigger true, trigger_internal 1 and trigger_fps 10 before starting it. Direct inputs must be free. Restart teleop to load camera configuration changes.
+
+-With direct BASA inputs, the V4L2 formation timestamp can use the FPGA's internal epoch. Teleop finds the owning board through its trigger table and reads its running clock through `/dev/zynq_regN` with read-only access. Each frame retains its measured capture age across encoding and delivery. Clock-read failures, clock steps and stale or repeated timestamps withhold the freshness proof. The stream can still be viewed. In the dashboard diagnostics, all three cameras should report verified capture ages while the workbench is visible.
++With direct BASA inputs, the V4L2 formation timestamp can use the FPGA's internal epoch. Teleop finds the owning board through its trigger table and reads its running clock through `/dev/zynq_regN` with read-only access. Each frame retains its measured capture age across encoding and delivery. Clock-read failures, clock steps and stale or repeated timestamps withhold the freshness proof. The stream can still be viewed. In the dashboard diagnostics, all active cameras should report verified capture ages while the workbench is visible.
+diff --git a/modules/teleop/include/vehicle_edge/camera_gst_capture.h b/modules/teleop/include/vehicle_edge/camera_gst_capture.h
+index 6f25f0c..c4b923b 100644
+--- a/modules/teleop/include/vehicle_edge/camera_gst_capture.h
++++ b/modules/teleop/include/vehicle_edge/camera_gst_capture.h
+@@ -12,18 +12,12 @@
+ #include <thread>
+ #include <vector>
+
++#include "modules/teleop/rectification/rectification.h"
+ #include "vehicle_edge/camera_gst_adapter.h"
+ #include "vehicle_edge/corridor_capture.h"
+
+ namespace vehicle_edge {
+
+-struct RectificationSettings {
+-  std::string device;
+-  std::string calibration;
+-  unsigned first_row = 0;
+-  std::array<double, 9> output_intrinsics{};
+-};
+-
+ struct SharedCameraImage {
+   std::shared_ptr<const std::string> pixels;
+   std::string encoding;
+@@ -37,8 +31,8 @@ struct CameraCaptureConfig {
+   bool internal_pps = false;
+   unsigned gpu = 0;
+   std::map<std::string, std::string> image_channels;
+-  std::optional<RectificationSettings> rectification;
+-  // Same order as media tracks: left, center, right (or one single camera).
++  Rectifications rectifications;
++  // Same order as media tracks: left, center, right, optional rear-center.
+   std::vector<std::string> devices;
+   unsigned width = 1920;
+   unsigned height = 1080;
+@@ -76,7 +70,7 @@ class CameraGstCapture {
+   CameraCaptureConfig config_;
+   std::function<void(const CorridorCameraFrame &)> corridor_sink_;
+   CameraImageSource shared_source_;
+-  std::vector<std::array<float, 2>> rectification_map_;
++  RectificationMaps rectification_maps_;
+   std::atomic<bool> stop_{false};
+   std::thread thread_;
+ };
+diff --git a/modules/teleop/include/vehicle_edge/x86_track.h b/modules/teleop/include/vehicle_edge/x86_track.h
+index e25866a..e8f3150 100644
+--- a/modules/teleop/include/vehicle_edge/x86_track.h
++++ b/modules/teleop/include/vehicle_edge/x86_track.h
+@@ -2,11 +2,10 @@
+ #include "vehicle_edge/camera_gst_capture.h"
+
+ namespace vehicle_edge {
+-using SamplingMap = std::vector<std::array<float, 2>>;
+-SamplingMap LoadRectificationMap(const CameraCaptureConfig& config);
+ using X86FrameSink = std::function<FrameResult(EncodedFrame)>;
+ void RunX86Track(
+-    const CameraCaptureConfig& config, unsigned index, const SamplingMap& map,
++    const CameraCaptureConfig& config, unsigned index,
++    const RectificationMaps& maps,
+     const CameraImageSource& source, const X86FrameSink& submit,
+     const std::function<void()>& discontinuity,
+     const std::function<void(const CorridorCameraFrame&)>& corridor,
+diff --git a/modules/teleop/src/camera_gst/camera_gst_capture.cc b/modules/teleop/src/camera_gst/camera_gst_capture.cc
+index d4e678e..57d122d 100644
+--- a/modules/teleop/src/camera_gst/camera_gst_capture.cc
++++ b/modules/teleop/src/camera_gst/camera_gst_capture.cc
+@@ -229,8 +229,9 @@ struct Branch {
+ CameraCaptureConfig ParseCameraCaptureConfig(
+     const Json::Value &value, unsigned camera_count,
+     const std::vector<std::string> &camera_tracks) {
+-  if (!value.isObject() || (camera_count != 1 && camera_count != 3))
+-    throw std::invalid_argument("camera capture requires one or three devices");
++  if (!value.isObject() ||
++      (camera_count != 1 && camera_count != 3 && camera_count != 4))
++    throw std::invalid_argument("camera capture requires one, three or four devices");
+   const std::set<std::string> allowed{
+       "devices",        "width",         "height",      "fps",
+       "output_width",   "output_height", "bitrate_bps", "keyframe_interval",
+@@ -301,55 +302,39 @@ CameraCaptureConfig ParseCameraCaptureConfig(
+         result.image_channels.emplace(device, channel.asString());
+       }
+     }
+-    if (value.isMember("rectification")) {
+-      const auto &r = value["rectification"];
+-      const std::set<std::string> fields{"device", "calibration", "first_row",
+-                                         "output_intrinsics"};
+-      if (!r.isObject() || r["device"] != "/dev/video1" ||
+-          !unique.count("/dev/video1"))
+-        throw std::invalid_argument(
+-            "rectification requires configured device /dev/video1");
+-      for (const auto &key : r.getMemberNames())
+-        if (!fields.count(key))
+-          throw std::invalid_argument("unknown rectification option");
+-      RectificationSettings setting;
+-      setting.device = "/dev/video1";
+-      if (!r["calibration"].isString() || r["calibration"].asString().empty() ||
+-          r["calibration"].asString()[0] != '/')
+-        throw std::invalid_argument(
+-            "rectification requires an absolute calibration path");
+-      setting.calibration = r["calibration"].asString();
+-      setting.first_row = Number(r, "first_row", 0, 0, result.height - 1);
+-      setting.output_intrinsics =
+-          NumberArray<9>(r["output_intrinsics"], "output_intrinsics");
+-      result.rectification = setting;
++  }
++  auto tracks = camera_tracks;
++  if (tracks.empty()) {
++    if (camera_count == 1) {
++      tracks = {"camera0"};
++    } else {
++      tracks = {"camera-left", "camera-center", "camera-right"};
++      if (camera_count == 4) tracks.emplace_back("camera-rear-center");
+     }
+   }
++  if (tracks.size() != camera_count)
++    throw std::invalid_argument("camera track count differs from layout");
+   if (value.isMember("corridor")) {
+-    std::vector<std::string> tracks = camera_tracks;
+-    if (tracks.empty()) {
+-      tracks = camera_count == 1
+-                   ? std::vector<std::string>{"camera0"}
+-                   : std::vector<std::string>{"camera-left", "camera-center",
+-                                              "camera-right"};
+-    }
+-    if (tracks.size() != camera_count) {
+-      throw std::invalid_argument(
+-          "corridor track count differs from camera layout");
+-    }
++    auto overlay_tracks = tracks;
++    const auto &overlay = value["corridor"];
++    if (camera_count == 4 && overlay.isObject() &&
++        overlay["cameras"].size() == 3)
++      overlay_tracks.pop_back();
+     result.corridor = ParseCorridorSettings(
+-        value["corridor"], result.output_width, result.output_height, tracks);
++        overlay, result.output_width, result.output_height, overlay_tracks);
+   }
+-  if (result.rectification && result.corridor) {
+-    auto index =
+-        std::find(result.devices.begin(), result.devices.end(), "/dev/video1") -
+-        result.devices.begin();
+-    const auto &overlay = result.corridor->cameras.at(index);
+-    if (overlay.model != "pinhole" ||
+-        overlay.intrinsics != result.rectification->output_intrinsics)
+-      throw std::invalid_argument(
+-          "front overlay must use rectified pinhole intrinsics");
++  if (value.isMember("rectification")) {
++    std::vector<RectificationCamera> cameras;
++    for (unsigned i = 0; i < camera_count; ++i)
++      cameras.push_back({tracks[i], result.devices[i], result.width,
++                         result.height, result.output_width, result.output_height});
++    result.rectifications = ParseRectifications(
++        value["rectification"], cameras, result.corridor, true);
+   }
++  // Accept and validate older four-entry configurations, but reserve the
++  // three slots in CorridorIngress for the dashboard's front projections.
++  if (result.corridor && result.corridor->cameras.size() == 4)
++    result.corridor->cameras.pop_back();
+   return result;
+ }
+
+@@ -402,15 +387,15 @@ CameraGstCapture::CameraGstCapture(
+     if (error) g_error_free(error);
+     throw std::runtime_error("GStreamer initialization failed");
+   }
+-  if (config_.devices.size() != 1 && config_.devices.size() != 3)
+-    throw std::invalid_argument("camera capture requires one or three devices");
++  if (config_.devices.size() != 1 && config_.devices.size() != 3 &&
++      config_.devices.size() != 4)
++    throw std::invalid_argument("camera capture requires one, three or four devices");
+   if (config_.desktop) {
+ #ifdef EDGE_CAMERA_X86
+     if (!config_.image_channels.empty() && !shared_source_)
+       throw std::invalid_argument(
+           "shared camera input requires a Cyber image source");
+-    if (config_.rectification)
+-      rectification_map_ = LoadRectificationMap(config_);
++    rectification_maps_ = LoadRectificationMaps(config_.rectifications);
+ #else
+     throw std::invalid_argument(
+         "x86 capture requires --define=teleop_x86_camera=true");
+@@ -441,7 +426,7 @@ void CameraGstCapture::Run() {
+ #ifdef EDGE_CAMERA_X86
+       if (config_.desktop) {
+         RunX86Track(
+-            config_, i, rectification_map_, shared_source_,
++            config_, i, rectification_maps_, shared_source_,
+             [this](EncodedFrame frame) {
+               return service_.SubmitEncodedFrame(std::move(frame));
+             },
+diff --git a/modules/teleop/src/camera_x86/rectification.cc b/modules/teleop/src/camera_x86/rectification.cc
+deleted file mode 100644
+index c2059a6..0000000
+--- a/modules/teleop/src/camera_x86/rectification.cc
++++ /dev/null
+@@ -1,62 +0,0 @@
+-#include <stdexcept>
+-
+-#include <yaml-cpp/yaml.h>
+-
+-#include "vehicle_edge/x86_track.h"
+-
+-#include "modules/common/vision/camera/brown_camera_model.h"
+-#include "modules/common/vision/camera/fisheye_camera_model.h"
+-#include "modules/common/vision/camera/pinhole_camera_model.h"
+-
+-namespace vehicle_edge {
+-SamplingMap LoadRectificationMap(const CameraCaptureConfig& config) {
+-  using namespace apollo::common::vision;
+-  const auto& r = config.rectification.value();
+-  const auto yaml = YAML::LoadFile(r.calibration);
+-  const unsigned w = yaml["width"].as<unsigned>(),
+-                 h = yaml["height"].as<unsigned>();
+-  if (!h || w != config.width || r.first_row > config.height ||
+-      h > config.height - r.first_row)
+-    throw std::invalid_argument(
+-        "calibrated active image does not fit capture geometry");
+-  const auto k = yaml["K"].as<std::vector<float>>();
+-  const auto d = yaml["D"].as<std::vector<float>>();
+-  if (k.size() != 9)
+-    throw std::invalid_argument("expected 3x3 source intrinsics");
+-  using RowMatrix = Eigen::Matrix<float, 3, 3, Eigen::RowMajor>;
+-  const Eigen::Matrix3f source_k = Eigen::Map<const RowMatrix>(k.data());
+-  const auto model_name = yaml["distortion_model"].as<std::string>();
+-  BrownCameraModel brown;
+-  FisheyeCameraModel fisheye;
+-  const CameraModel* source = nullptr;
+-  if (model_name == "plumb_bob" && d.size() == 5 &&
+-      brown.Init(w, h, source_k,
+-                 Eigen::Map<const Eigen::Matrix<float, 5, 1>>(d.data())))
+-    source = &brown;
+-  if ((model_name == "equidistant" || model_name == "fisheye") &&
+-      d.size() == 4 &&
+-      fisheye.Init(w, h, source_k, Eigen::Map<const Eigen::Vector4f>(d.data())))
+-    source = &fisheye;
+-  PinholeCameraModel output;
+-  using RowDouble = Eigen::Matrix<double, 3, 3, Eigen::RowMajor>;
+-  if (!source ||
+-      !output.Init(config.output_width, config.output_height,
+-                   Eigen::Map<const RowDouble>(r.output_intrinsics.data())
+-                       .cast<float>()))
+-    throw std::invalid_argument(
+-        "invalid source distortion or output pinhole calibration");
+-  SamplingMap map(config.output_width * config.output_height, {-1.f, -1.f});
+-  for (unsigned y = 0; y < config.output_height; ++y) {
+-    for (unsigned x = 0; x < config.output_width; ++x) {
+-      Eigen::Vector3f ray;
+-      Eigen::Vector2f sample;
+-      if (output.PixelToRay({float(x), float(y)}, &ray) &&
+-          source->RayToPixel(ray, &sample) && sample.x() >= 0 &&
+-          sample.y() >= 0 && sample.x() <= w - 1 && sample.y() <= h - 1)
+-        map[y * config.output_width + x] = {sample.x(),
+-                                            sample.y() + r.first_row};
+-    }
+-  }
+-  return map;
+-}
+-}  // namespace vehicle_edge
+diff --git a/modules/teleop/src/camera_x86/x86_track.cc b/modules/teleop/src/camera_x86/x86_track.cc
+index d61feb8..80c6972 100644
+--- a/modules/teleop/src/camera_x86/x86_track.cc
++++ b/modules/teleop/src/camera_x86/x86_track.cc
+@@ -108,13 +108,15 @@ class DirectCapture {
+ };
+ }  // namespace
+ void RunX86Track(
+-    const CameraCaptureConfig& c, unsigned index, const SamplingMap& map,
++    const CameraCaptureConfig& c, unsigned index,
++    const RectificationMaps& maps,
+     const CameraImageSource& shared_source, const X86FrameSink& submit,
+     const std::function<void()>& discontinuity,
+     const std::function<void(const CorridorCameraFrame&)>& corridor,
+     const std::atomic<bool>& stop, const std::atomic<bool>& demand,
+     std::atomic<uint32_t>& keyframes, const std::atomic<uint64_t>& bitrate) {
+   const auto& path = c.devices.at(index);
++  const bool rectify = c.rectifications.count(path);
+   const bool shared = c.image_channels.count(path);
+   const unsigned mask = 1u << index;
+   while (!stop) {
+@@ -123,9 +125,7 @@ void RunX86Track(
+       continue;
+     }
+     try {
+-      DesktopEncoder encoder(
+-          c,
+-          c.rectification && c.rectification->device == path ? &map : nullptr);
++      DesktopEncoder encoder(c, rectify ? &maps.at(path) : nullptr);
+       std::unique_ptr<DirectCapture> device;
+       if (!shared) device = std::make_unique<DirectCapture>(c, path);
+       auto last = steady_clock::now();
+diff --git a/modules/teleop/src/common/config.cc b/modules/teleop/src/common/config.cc
+index a0daaaa..af4ac47 100644
+--- a/modules/teleop/src/common/config.cc
++++ b/modules/teleop/src/common/config.cc
+@@ -135,14 +135,15 @@ void ValidateMediaConfig(const DeviceConfig &config) {
+       config.control_channel != "/apollo/teleop/control")
+     throw std::invalid_argument(
+         "cyber control requires /apollo/teleop/control");
+-  if (config.camera_layout != "single" && config.camera_layout != "three")
+-    throw std::invalid_argument("camera_layout must be single or three");
+-  if (config.camera_layout == "three" &&
++  if (config.camera_layout != "single" && config.camera_layout != "three" &&
++      config.camera_layout != "four")
++    throw std::invalid_argument("camera_layout must be single, three, or four");
++  if (config.camera_layout != "single" &&
+       (!config.media_enabled ||
+        (config.camera_source != "simulation" &&
+         config.camera_source != "h264_annexb")))
+     throw std::invalid_argument(
+-        "three camera layout requires enabled simulation or h264_annexb media");
++        "multi-camera layout requires enabled simulation or h264_annexb media");
+   if (!config.media_enabled)
+     return;
+   if (config.media_worker_path.empty() ||
+diff --git a/modules/teleop/src/cyber/teleop_runtime.cc b/modules/teleop/src/cyber/teleop_runtime.cc
+index 4f87937..998a377 100644
+--- a/modules/teleop/src/cyber/teleop_runtime.cc
++++ b/modules/teleop/src/cyber/teleop_runtime.cc
+@@ -63,6 +63,10 @@ std::vector<std::string> CameraTracks(const DeviceConfig &config) {
+   if (config.camera_layout == "three") {
+     return {"camera-left", "camera-center", "camera-right"};
+   }
++  if (config.camera_layout == "four") {
++    return {"camera-left", "camera-center", "camera-right",
++            "camera-rear-center"};
++  }
+   return {config.camera_track};
+ }
+
+@@ -237,9 +241,9 @@ class TeleopRuntime::Impl {
+                                             token_provider_);
+ #ifdef EDGE_CAMERA_GST
+     if (config_.CameraCaptureEnabled()) {
++      const auto tracks = CameraTracks(config_);
+       auto settings = ParseCameraCaptureConfig(
+-          LoadProtectedJSON(config_.camera_capture_config),
+-          config_.camera_layout == "three" ? 3 : 1, CameraTracks(config_));
++          LoadProtectedJSON(config_.camera_capture_config), tracks.size(), tracks);
+       if (settings.corridor) {
+         corridor_runtime_ = std::make_shared<CorridorRuntime>(
+             apollo::common::VehicleConfigHelper::GetConfig().vehicle_param(),
+diff --git a/modules/teleop/src/media/media_service.cc b/modules/teleop/src/media/media_service.cc
+index af7c078..b084d56 100644
+--- a/modules/teleop/src/media/media_service.cc
++++ b/modules/teleop/src/media/media_service.cc
+@@ -331,11 +331,12 @@ void MediaService::Stop() {
+ FrameResult MediaService::SubmitEncodedFrame(EncodedFrame frame) {
+   if (stop_ || config_.camera_source != "h264_annexb")
+     return FrameResult::INACTIVE;
+-  if (TraceReporter::Active() && frame.camera_index < 3) {
+-    static const char* names[] = {"left", "center", "right"};
++  static_assert(kMaxCameraStreams == 4, "requires four-camera SDK-Kit");
++  if (TraceReporter::Active() && frame.camera_index < kMaxCameraStreams) {
++    static const char* names[] = {"left", "center", "right", "rear-center"};
+     TraceReporter::Frame(
+         config_.vehicle_id, "frame.capture",
+-        config_.camera_layout == "three" ? names[frame.camera_index] : "front",
++        config_.camera_layout == "single" ? "front" : names[frame.camera_index],
+         frame.capture_time_us, frame.capture_monotonic_us);
+   }
+   const auto result =
+@@ -351,10 +352,13 @@ FrameResult MediaService::SubmitEncodedFrame(EncodedFrame frame) {
+ bool MediaService::SubmitCorridor(const std::string &track,
+                                   const Json::Value &body,
+                                   SteadyTime deadline) {
+-  const bool track_allowed = config_.camera_layout == "three"
+-      ? track == "camera-left" || track == "camera-center" ||
+-            track == "camera-right"
+-      : track == config_.camera_track;
++  const bool track_allowed =
++      config_.camera_layout == "single"
++          ? track == config_.camera_track
++          : track == "camera-left" || track == "camera-center" ||
++                track == "camera-right" ||
++                (config_.camera_layout == "four" &&
++                 track == "camera-rear-center");
+   const auto now = std::chrono::steady_clock::now();
+   if (deadline <= now || deadline > now + std::chrono::milliseconds(500))
+     return false;
+@@ -493,7 +497,7 @@ void MediaService::RunMedia() {
+           try {
+             video_.Activate(process.state() == MediaState::ACTIVE &&
+                             authorization.video_required);
+-            // Bound each batch while draining bursts across three 30-fps cameras.
++            // Bound each batch while draining bursts across active cameras.
+             for (unsigned i = 0; i < kMaxCameraStreams * 4; ++i) {
+               auto frame = video_.Take(now);
+               if (!frame)
+diff --git a/modules/teleop/tests/camera_gst_test.cc b/modules/teleop/tests/camera_gst_test.cc
+index 9622840..811e905 100644
+--- a/modules/teleop/tests/camera_gst_test.cc
++++ b/modules/teleop/tests/camera_gst_test.cc
+@@ -83,7 +83,7 @@ void CaptureConfiguration() {
+   for (double v : {500, 0, 320, 0, 500, 240, 0, 0, 1})
+     rect["output_intrinsics"].append(v);
+   const auto mapped = vehicle_edge::ParseCameraCaptureConfig(desktop, 3);
+-  Require(mapped.devices.front() == mapped.rectification->device &&
++  Require(mapped.rectifications.count(mapped.devices.front()) == 1 &&
+               mapped.internal_pps &&
+               mapped.image_channels.at("/dev/video7") == "/sensor/shared",
+           "x86 routing must follow the device independently of track position");
+diff --git a/modules/teleop/tests/desktop_camera_test.cc b/modules/teleop/tests/desktop_camera_test.cc
+index 0c6835d..dc5282d 100644
+--- a/modules/teleop/tests/desktop_camera_test.cc
++++ b/modules/teleop/tests/desktop_camera_test.cc
+@@ -118,8 +118,7 @@ int main(int argc, char** argv) {
+           config.image_channels[device] = "/test";
+       }
+     }
+-    SamplingMap map;
+-    if (config.rectification) map = LoadRectificationMap(config);
++    const auto maps = LoadRectificationMaps(config.rectifications);
+     std::atomic<bool> stop{false}, demand{true};
+     std::atomic<uint32_t> keyframes{0};
+     std::atomic<uint64_t> bitrate{config.bitrate_bps};
+@@ -138,7 +137,7 @@ int main(int argc, char** argv) {
+         auto next = std::chrono::steady_clock::now();
+         auto first = next;
+         RunX86Track(
+-            config, i, map,
++            config, i, maps,
+             [&](unsigned) {
+               if (!pixels || std::chrono::steady_clock::now() < next)
+                 return SharedCameraImage{};
+diff --git a/modules/teleop/tests/telemetry_test.cc b/modules/teleop/tests/telemetry_test.cc
+index 769a77f..564aead 100644
+--- a/modules/teleop/tests/telemetry_test.cc
++++ b/modules/teleop/tests/telemetry_test.cc
+@@ -292,12 +292,14 @@ void URLAndConfigSemantics() {
+   Require(vehicle_edge::ParseConfig(media).camera_track == "custom-camera",
+           "custom single camera name lost");
+   for (const auto &layout :
+-       {Json::Value("four"), Json::Value(""), Json::Value(3), Json::Value(),
+-        Json::Value(true)}) {
++       {Json::Value(""), Json::Value(3), Json::Value(), Json::Value(true)}) {
+     media["camera_layout"] = layout;
+     Rejects([&] { vehicle_edge::ParseConfig(media); },
+             "invalid camera layout accepted");
+   }
++  media["camera_layout"] = "four";
++  Require(vehicle_edge::ParseConfig(media).camera_layout == "four",
++          "four simulated cameras rejected");
+   media["camera_layout"] = "three";
+   Require(vehicle_edge::ParseConfig(media).camera_layout == "three" &&
+               vehicle_edge::ParseConfig(media).control_mode == "disabled",
+@@ -328,6 +330,10 @@ void URLAndConfigSemantics() {
+   Require(vehicle_edge::ParseConfig(media).camera_layout == "three" &&
+               vehicle_edge::ParseConfig(media).camera_source == "h264_annexb",
+           "three-track H264 ingress rejected");
++  media["camera_layout"] = "four";
++  Require(vehicle_edge::ParseConfig(media).camera_layout == "four" &&
++              vehicle_edge::ParseConfig(media).camera_source == "h264_annexb",
++          "four-track H264 ingress rejected");
+   media["camera_capture_config"] = "/etc/teleop/cameras.json";
+   Require(vehicle_edge::ParseConfig(media).camera_capture_config ==
+               "/etc/teleop/cameras.json" &&
+@@ -908,11 +914,24 @@ void CompleteRuntimeConfiguration() {
+   Require(example_file.good(), "runtime example runfile is missing");
+   Json::Value example;
+   example_file >> example;
+-  Require(example == runtime, "runtime example differs from generated defaults");
++  // The x86 example is a three-camera, observation-only profile. The
++  // four-camera SDK generates a different enrollment profile. Check both.
++  Require(example["camera_layout"] == "three" &&
++              example["control_mode"] == "disabled" &&
++              example["system_status_channel"].isNull(),
++          "unexpected change to the x86 example");
++  auto generated = example;
++  generated["camera_layout"] = "four";
++  generated["control_mode"] = "cyber";
++  generated["system_status_channel"] = "/apollo/monitor/system_status";
++  Require(generated == runtime, "unexpected SDK enrollment defaults");
+   const auto parse = [&](const Json::Value &value) {
+     return vehicle_edge::ParseConfig(
+         vehicle_edge::ResolveDeviceConfig(value, credentials));
+   };
++  Require(parse(example).camera_layout == "three" &&
++              parse(example).control_mode == "disabled",
++          "observation-only x86 example rejected");
+   const auto config = parse(runtime);
+   const vehicle_edge::DeviceConfig defaults;
+   Require(config.node_name == defaults.node_name &&
+@@ -922,8 +941,8 @@ void CompleteRuntimeConfiguration() {
+               config.upload_interval_ms == defaults.upload_interval_ms &&
+               config.control_channel == defaults.control_channel &&
+               config.camera_track == defaults.camera_track &&
+-              config.camera_layout == "three" && config.media_enabled &&
+-              config.control_mode == "disabled" &&
++              config.camera_layout == "four" && config.media_enabled &&
++              config.control_mode == "cyber" &&
+               config.task_mode == "disabled" &&
+               config.livekit_url == bootstrap_config["livekit_url"].asString() &&
+               config.media_worker_path ==
+@@ -931,7 +950,7 @@ void CompleteRuntimeConfiguration() {
+               config.camera_source == "h264_annexb" &&
+               config.camera_capture_config == "/etc/teleop/cameras.json" &&
+               config.CameraCaptureEnabled() &&
+-              config.system_status_channel.empty() &&
++              config.system_status_channel == "/apollo/monitor/system_status" &&
+               config.mission_runtime_channel.empty() &&
+               config.mission_result_channel.empty() &&
+               config.mission_request_channel.empty() &&
